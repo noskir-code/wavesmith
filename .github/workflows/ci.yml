@@ -21,7 +21,7 @@ jobs:
           - name: macOS Apple Silicon
             os: macos-latest
           - name: macOS Intel
-            os: macos-13
+            os: macos-15-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -39,10 +39,7 @@ jobs:
       - name: Build (release)
         run: cargo build --release --locked
 
-      # Tests that need audio hardware or plug-ins skip themselves when unavailable.
-      - name: Test
-        run: cargo test --locked
-
+      # Upload before testing so a test failure never loses the release binary.
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
@@ -50,4 +47,8 @@ jobs:
           path: |
             target/release/wavesmith
             target/release/wavesmith.exe
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+      # Tests that need audio hardware or plug-ins skip themselves when unavailable.
+      - name: Test
+        run: cargo test --locked
