@@ -1,0 +1,206 @@
+# Wavesmith
+
+A DAW and audio recorder inspired by Acid Pro, FL Studio, LMMS and Audacity,
+with VST2/VST3 plug-in hosting, MIDI input, microphone recording and built-in
+instruments and effects. Runs on **Linux, macOS and Windows**.
+
+## Building
+
+Requires Rust 1.85+ (edition 2024).
+
+```sh
+cargo run --release
+```
+
+### Linux
+
+```sh
+# Debian/Ubuntu
+sudo apt install build-essential libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libclang-dev
+# Fedora
+sudo dnf install gcc-c++ alsa-lib-devel libX11-devel libxkbcommon-devel wayland-devel clang-devel
+```
+
+Audio goes through ALSA; on PipeWire/PulseAudio systems Wavesmith prefers the
+`pipewire`/`pulse` devices so recording and playback can run at the same time.
+
+### macOS
+
+Install the Xcode command line tools (`xcode-select --install`). Audio and MIDI
+use CoreAudio/CoreMIDI. The first recording triggers the system microphone
+permission prompt for the app that launched Wavesmith (e.g. Terminal).
+
+### Windows
+
+Install the "Desktop development with C++" workload of Visual Studio (or the
+Build Tools) and LLVM/clang (`winget install LLVM.LLVM`, needed by the
+time-stretch library's bindings). Audio uses WASAPI, MIDI uses WinMM.
+
+### Without a C++ toolchain
+
+High-quality time-stretching uses the Signalsmith Stretch C++ library. To build
+without it (a simpler pure-Rust stretcher is used instead):
+
+```sh
+cargo build --release --no-default-features
+```
+
+## Plug-ins
+
+Wavesmith scans the standard folders of each OS (plus `VST_PATH` / `VST3_PATH`,
+using the OS path separator):
+
+| | VST2 | VST3 |
+|---|---|---|
+| Linux | `~/.vst`, `~/.lxvst`, `/usr/lib/vst`, `/usr/lib/lxvst`, `/usr/local/lib/vst` (`.so`) | `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` |
+| macOS | `~/Library/Audio/Plug-Ins/VST`, `/Library/Audio/Plug-Ins/VST` (`.vst` bundles) | `~/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/VST3` |
+| Windows | `C:\Program Files\VSTPlugins`, `…\Steinberg\VSTPlugins`, `…\Common Files\VST2` (`.dll`) | `C:\Program Files\Common Files\VST3`, `%LOCALAPPDATA%\Programs\Common\VST3` |
+
+Each plug-in is probed in a separate process during scanning, so a crashing
+plug-in cannot bring the DAW down. Plug-in editors open in native windows
+(X11 on Linux, Win32 on Windows, Cocoa on macOS). Plug-ins must match the
+architecture of the Wavesmith build (e.g. x86_64 or arm64).
+
+Settings and the plug-in cache are stored in `~/.config/wavesmith` (Linux),
+`~/Library/Application Support/Wavesmith` (macOS) or `%APPDATA%\Wavesmith`
+(Windows).
+
+## Built-in instruments
+
+Original designs inspired by the FL Studio and Acid Pro instrument line-ups
+(Insert menu → one track per instrument, or Plug-In Manager):
+
+| Instrument | Inspired by | Highlights |
+|---|---|---|
+| Smith Synth | classic subtractive | 2 osc + sub, filter env, LFO, glide |
+| Tri-Osc | FL 3x Osc | 3 oscillators with coarse/fine/level/pan, ADSR, filter |
+| E-Keys | FL Keys | FM electric piano: tone, bark, tine, stereo tremolo |
+| Bass Box | FL BooBass | Bass/Mid/Treble knobs, pluck, mono legato glide |
+| FM Operator | Sytrus / Acid DNA | 4 operators, 6 algorithms, feedback, mod envelope |
+| Drawbar Organ | tonewheel organ | 9 drawbars, percussion, key click, vibrato, rotary speaker |
+| Super Pad | Acid Revolta / Vita | 7-voice unison supersaw, sub, filter env, chorus |
+| Pluck | FL Plucked! | Karplus–Strong strings: color, damping, pick position |
+| Atmos | Acid Pro atmospheric instrument | 10 evolving textures (glass, choir, deep choir, wind, drone, shimmer, sci-fi, space, horror, mystery) + large space; Ambient / Choir / Sci-Fi / Space / Horror / Mystery presets |
+| Grand Piano / Upright Piano | acoustic pianos | modal synthesis: inharmonic partials, hammer position, detuned unison strings, dampers |
+| Acoustic Guitar | nylon / steel / 12-string | Karplus–Strong strings + guitar body resonances |
+| Electric Guitar | electric guitars + amp | single-coil / humbucker / hollow body / 12-string, pickup position, clean / crunch / lead / metal amp, cabinet *Openness* (presence & top end), stereo *Doubling* (double-tracked takes); Clean, Jangle, Drive, Rock, Ambient, Lead and Metal presets |
+| Bass Guitar | electric bass | finger / pick / slap / fretless, pickup, drive up to fuzz; Rock and Metal presets |
+| Violin / Cello / String Section | orchestral strings | bowed-string model, body modes, delayed vibrato; sustain / staccato / tremolo / pizzicato; 2–6 player ensemble |
+| Trumpet / Trombone / Brass Section | orchestral & jazz brass | dynamics-dependent brightness, lip scoop, bell formants, mutes, trombone slide |
+| Clarinet / Flute / Woodwind Section | orchestral woodwinds | odd-harmonic clarinet, breathy flute with chiff (low notes bloom and fade slowly), flute+oboe+clarinet+bassoon section |
+| Xylophone | xylophone / marimba / vibraphone / glockenspiel | modal bars with measured overtone ratios, resonators, vibraphone motor |
+| Drum Machine | FPC / beat boxes | synthesized GM kit for the channel rack |
+| Sampler | sampler / Vita | pitched multi-voice sample playback |
+
+**Physical models.** Violin, cello and the string section use bowed digital-waveguide
+strings (stick–slip bow friction: real Helmholtz motion, bow-reversing tremolo,
+plucked pizzicato); clarinet, oboe and bassoon use reed–bore waveguides; the flute
+uses an air-jet waveguide. Pianos model 2–3 individually mistuned strings per note
+(up to 48 partials) on a modal soundboard with damper noise; guitars and bass use
+two string polarizations, a modal body and finger noises. Every player in a section
+has independent pitch drift, irregular vibrato and timing (String Section: up to
+8 players; Brass Section: 2 trumpets, 2 horns, 2 trombones).
+
+**Natural resonance & noises.** Undamped strings ring along with what you play:
+pianos have a sympathetic string bank (every pitch class) feeding the soundboard,
+guitars/bass their open strings (E A D G B E / E A D G), violin, cello and section
+their open strings (G D A E / C G D A) — set with the *Sympathetic* knob. Pianos add
+key-bed thump and damper noise (*Mechanical Noise*); guitars and bass add finger
+squeaks, pick scrape and muting noise (*String Noise*). Wind instruments carry real
+breath: a per-instrument air-noise colour, a tongued puff at the attack and breath
+that trails the release (*Breath*); clarinet, flute and the woodwind section add
+key-pad clicks (*Key Noise*).
+
+The acoustic instruments are **modeled, not sampled**: no sample library is
+shipped, so they aim for realistic behaviour (attack, decay, dynamics, vibrato,
+body resonance) rather than recording-level realism.
+
+**Presets**: every instrument has a factory bank (287 presets in total — Super Pad
+alone has 44 across Pads, Strings, Sweeps, Atmospheres, Leads, Stabs & Plucks, Bass,
+Keys, Synthwave, Darkwave and Cyberpunk). Smith Synth, Tri-Osc and FM Operator also have
+*Synthwave*, *Darkwave* and *Cyberpunk* categories (outrun basses, arcade arps, retro brass,
+coldwave basses, post-punk leads, growl and industrial basses, glitch FX, FM bells and pads). The Instrument and FX windows have a preset bar: browse, step with ◀ ▶,
+*Init*, and *Save* your own presets (stored as JSON in the config directory under
+`presets/<instrument>/`). The last loaded preset is remembered in the project.
+
+**Choosing instruments & effects**: the *Insert* menu, the Instrument window's
+*Replace instrument* and the FX window's *+ Add Plug-in* open cascading menus by
+category (Synths, Keys & Organs, Bass, Plucked & Strings, Drums, Samplers /
+Dynamics, EQ & Filter, Reverb & Delay, Modulation, Distortion, Utility), with
+scanned VST3 / VST2 plug-ins in their own submenus (vendor shown).
+
+**Channel Options** (Instrument window tab, FL Studio channel settings style),
+applied to notes before *any* instrument, VST included, and saved per track:
+transpose, key range, chord generator (13 chords), mono (last-note priority),
+velocity curve / fixed velocity / humanize, and an arpeggiator (Up, Down,
+Up-Down, Random, As Played; 1/4 to 1/32 incl. triplets; gate, 1–4 octaves, swing).
+Tracks with active options show **Inst+** in their header.
+
+All share one polyphonic engine (voice stealing, sustain pedal, pitch bend,
+mono/legato). Their parameters appear as knobs in the Instrument window.
+
+## Branding & icons
+
+The logo and colors come from `assets/` (`wavesmith-app-icon.svg`, the
+`wavesmith-logo-*.svg` wordmarks). Rasterized icons live in `assets/icons/`,
+`assets/wavesmith.ico` (Windows) and `assets/logo.png` (Discord art asset).
+
+Taskbar / dock icon:
+
+* **Windows** – window icon, plus `build.rs` embeds `wavesmith.ico` in `wavesmith.exe`.
+* **macOS** – the Dock icon is set at startup.
+* **Linux** – on first launch Wavesmith registers `~/.local/share/applications/wavesmith.desktop`
+  and `hicolor` icons (app id `wavesmith`), which Wayland desktops (KDE, GNOME) use for the
+  taskbar icon; it is only rewritten when the executable path or icons change. Delete those
+  files to remove the launcher entry.
+
+## Interface
+
+The layout follows Acid Pro 8: time display above the track list, marker/beat/time
+rulers, transport bar under the tracks, and a tabbed docking area (Explorer,
+Mixing Console, Plug-In Manager, Clip Editor, Piano Roll, Channel Rack).
+Instruments and effect chains open in **dedicated windows**:
+
+* **Inst** (track header) / instrument button (mixer) → *Instrument* window:
+  instrument knobs, replace instrument, native plug-in editor, playable keyboard.
+* **FX** (track header), *Chain...* (mixer) or *Master FX* (toolbar) → *Track FX*
+  window: Acid-style plug-in chain (Track In → plug-ins → Out), add, reorder,
+  bypass, remove, and knobs for the selected plug-in.
+
+## Keyboard shortcuts
+
+The shortcut editor is the *Keyboard Shortcuts* tab of *Settings* (*Options →
+Settings...*, the toolbar's *Settings* button, `Ctrl+,`; `Ctrl+Shift+K` opens the tab directly): every command has a primary and an alternate key. Click a slot and press
+the new combination; a key already in use moves to the new command. *Reset* /
+*Reset All* restore the defaults. Bindings are saved in `shortcuts.json` in the
+config directory, and menus and tooltips always show the current keys.
+
+Cursor: click anywhere in the ruler or an empty spot of a track lane to place the
+playhead exactly there (hold Shift to snap to the grid); ←/→ move it by a beat,
+Ctrl+←/→ or PageUp/PageDown by a bar.
+
+## About box
+
+The *Help → About* information (name, version, edition, creator, release date,
+copyright, license, website, credits...) comes from [`assets/about.ini`](assets/about.ini):
+plain `Key = Value` lines, extra keys are shown too and empty values are hidden.
+It is compiled into the program, so rebuild after editing it.
+
+## Discord Rich Presence
+
+Automatic: when the Discord desktop app is running, Wavesmith appears on your
+profile with **only its name and logo** (no project or file names are sent).
+Nothing to configure; it can be switched off in *Settings* or
+*Options → Discord Rich Presence On/Off*.
+
+The Discord application ID is built in (`APP_ID` in `src/discord.rs`, or
+`WAVESMITH_DISCORD_APP_ID=<id> cargo build`). The application is named
+"Wavesmith" and has `assets/logo.png` uploaded as the art asset `logo`.
+
+## Tests
+
+```sh
+cargo test
+# optional real-plug-in tests
+WAVESMITH_TEST_VST2=/path/to/plugin.so WAVESMITH_TEST_VST3=/path/to/Plugin.vst3 cargo test
+```
