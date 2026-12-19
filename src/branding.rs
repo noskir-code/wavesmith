@@ -98,7 +98,12 @@ mod linux {
         let svg = hicolor.join("scalable").join("apps").join(format!("{}.svg", super::APP_ID));
         changed |= write_if_changed(&svg, super::ICON_SVG)?;
 
-        let exe = std::env::current_exe()?;
+        // inside an AppImage the binary lives on a temporary mount: point the
+        // launcher at the .AppImage file itself (set by the AppImage runtime)
+        let exe = match std::env::var_os("APPIMAGE") {
+            Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
+            _ => std::env::current_exe()?,
+        };
         let exe = exe.to_string_lossy().replace('"', "\\\"");
         let entry = format!(
             "[Desktop Entry]\n\

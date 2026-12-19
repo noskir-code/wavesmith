@@ -45,6 +45,18 @@ without it (a simpler pure-Rust stretcher is used instead):
 cargo build --release --no-default-features
 ```
 
+### Packages & releases
+
+* **Linux AppImage**: `cargo build --release && packaging/linux/build-appimage.sh`
+  → `dist/Wavesmith-<version>-x86_64.AppImage` (downloads the pinned `appimagetool`).
+* **macOS app**: `packaging/macos/build-app.sh` (on a Mac) → `Wavesmith.app` zipped, with
+  icon and microphone permission text; ad-hoc signed, not notarized.
+* **GitHub Release**: push a tag such as `v1.72-beta`; `.github/workflows/release.yml` builds
+  Linux (AppImage + tar.gz, on Ubuntu 22.04 for wide glibc compatibility), Windows (zip) and
+  macOS (Apple Silicon + Intel) natively and publishes them with SHA-256 checksums. Tags
+  containing `beta`/`alpha` are marked as pre-releases. The version shown in file names comes
+  from `Version` in `assets/about.ini`.
+
 ## Plug-ins
 
 Wavesmith scans the standard folders of each OS (plus `VST_PATH` / `VST3_PATH`,
