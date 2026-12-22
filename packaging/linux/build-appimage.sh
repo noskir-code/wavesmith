@@ -30,6 +30,24 @@ for size in 16 24 32 48 64 128 256 512; do
         "$APPDIR/usr/share/icons/hicolor/${size}x${size}/apps/wavesmith.png"
 done
 install -Dm644 "$ROOT/assets/wavesmith-app-icon.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/wavesmith.svg"
+# project files (.wsp): MIME type + icon (Wavesmith also registers these itself at startup)
+for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$ROOT/assets/file-icons/wavesmith-file-$size.png" \
+        "$APPDIR/usr/share/icons/hicolor/${size}x${size}/mimetypes/application-x-wavesmith-project.png"
+done
+install -Dm644 "$ROOT/assets/wavesmith-file-icon.svg" \
+    "$APPDIR/usr/share/icons/hicolor/scalable/mimetypes/application-x-wavesmith-project.svg"
+mkdir -p "$APPDIR/usr/share/mime/packages"
+cat > "$APPDIR/usr/share/mime/packages/wavesmith.xml" <<'MIME'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-wavesmith-project">
+    <comment>Wavesmith project</comment>
+    <icon name="application-x-wavesmith-project"/>
+    <glob pattern="*.wsp"/>
+  </mime-type>
+</mime-info>
+MIME
 cp "$ROOT/assets/icons/wavesmith-256.png" "$APPDIR/wavesmith.png"
 ln -s wavesmith.png "$APPDIR/.DirIcon"
 
@@ -43,6 +61,7 @@ Exec=wavesmith %F
 Icon=wavesmith
 Terminal=false
 Categories=AudioVideo;Audio;Midi;Recorder;Sequencer;
+MimeType=application/x-wavesmith-project;
 Keywords=DAW;audio;music;recorder;MIDI;VST;
 StartupWMClass=wavesmith
 StartupNotify=true

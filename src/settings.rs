@@ -9,6 +9,12 @@ pub struct UserSettings {
     pub discord_presence: bool,
     pub output_device: Option<String>,
     pub input_device: Option<String>,
+    /// Folders shown in the Samples explorer.
+    pub sample_folders: Vec<std::path::PathBuf>,
+    /// Samples starred in the Samples explorer.
+    pub sample_favorites: Vec<std::path::PathBuf>,
+    /// Pinnacle Studio-style workflow bar (easy mode).
+    pub workflow_bar: bool,
 }
 
 impl Default for UserSettings {
@@ -17,6 +23,9 @@ impl Default for UserSettings {
             discord_presence: true,
             output_device: None,
             input_device: None,
+            sample_folders: vec![],
+            sample_favorites: vec![],
+            workflow_bar: true,
         }
     }
 }

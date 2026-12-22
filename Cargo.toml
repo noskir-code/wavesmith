@@ -8,7 +8,7 @@ build = "build.rs"
 [dependencies]
 cpal = "0.18.2"
 crossbeam-channel = "0.5.17"
-discord-rich-presence = "1.1"
+discord-rich-presence = "1.2.0"
 flacenc = "0.5.1"
 hound = "3.5.1"
 iced = { version = "0.14.0", features = ["canvas", "tokio", "svg"] }
@@ -38,7 +38,10 @@ x11-dl = "2.21"
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

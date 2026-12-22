@@ -25,6 +25,10 @@ pub fn create(id: &str) -> Option<(Box<dyn Processor>, Arc<ParamSet>)> {
         "dist" => mk!(Distortion, DIST_PARAMS),
         "filter" => mk!(Filter, FILTER_PARAMS),
         "crusher" => mk!(Crusher, CRUSHER_PARAMS),
+        "lofi" => mk!(LoFi, LOFI_PARAMS),
+        "wah" => mk!(Wah, WAH_PARAMS),
+        "formant" => mk!(Formant, FORMANT_PARAMS),
+        "ladder" => mk!(Ladder, LADDER_PARAMS),
         "utility" => mk!(Utility, UTILITY_PARAMS),
         _ => None,
     }
@@ -804,6 +808,395 @@ impl Processor for Utility {
             let s = (a - b) * 0.5 * if mono { 0.0 } else { width };
             l[i] = (m + s) * gg * pl;
             r[i] = (m - s) * gg * pr;
+        }
+    }
+}
+
+// ------------------------------------------------------- shared helpers ----
+
+/// Small xorshift noise source for effects (hiss, crackle, random drift).
+#[derive(Clone, Copy)]
+struct FxNoise(u32);
+
+impl FxNoise {
+    #[inline]
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+    #[inline]
+    fn unit(&mut self) -> f32 {
+        self.next() * 0.5 + 0.5
+    }
+}
+
+// --------------------------------------------------------------- Lo-Fi ----
+
+pub const LOFI_PARAMS: &[P] = &[
+    P::exp("Low Cut", 20.0, 1500.0, 80.0, "Hz"),
+    P::exp("High Cut", 800.0, 20000.0, 9000.0, "Hz"),
+    P::lin("Bits", 3.0, 16.0, 12.0, "bit"),
+    P::exp("Sample Rate", 2000.0, 48000.0, 26000.0, "Hz"),
+    P::lin("Saturation", 0.0, 100.0, 30.0, "%"),
+    P::lin("Wow", 0.0, 100.0, 25.0, "%"),
+    P::lin("Flutter", 0.0, 100.0, 15.0, "%"),
+    P::lin("Hiss", 0.0, 100.0, 15.0, "%"),
+    P::lin("Crackle", 0.0, 100.0, 10.0, "%"),
+    P::lin("Width", 0.0, 100.0, 70.0, "%"),
+    P::lin("Mix", 0.0, 100.0, 100.0, "%"),
+    P::lin("Output", -24.0, 12.0, 0.0, "dB"),
+];
+
+/// Cassette / vinyl / sampler / radio degradation in one box.
+pub struct LoFi {
+    p: Arc<ParamSet>,
+    sr: f32,
+    delay: [DelayLine; 2],
+    cut: [[Biquad; 4]; 2],
+    last_cut: (f32, f32),
+    hold: [f32; 2],
+    counter: f32,
+    wow_phase: f32,
+    flutter_phase: f32,
+    wow_drift: f32,
+    noise: FxNoise,
+    hiss_lp: [f32; 2],
+    crackle: f32,
+    crackle_lp: f32,
+}
+
+impl LoFi {
+    pub fn new(p: Arc<ParamSet>) -> Self {
+        Self {
+            p,
+            sr: 48000.0,
+            delay: [DelayLine::new(4096), DelayLine::new(4096)],
+            cut: Default::default(),
+            last_cut: (f32::NAN, f32::NAN),
+            hold: [0.0; 2],
+            counter: 0.0,
+            wow_phase: 0.0,
+            flutter_phase: 0.0,
+            wow_drift: 0.0,
+            noise: FxNoise(0x1F2E_3D4C),
+            hiss_lp: [0.0; 2],
+            crackle: 0.0,
+            crackle_lp: 0.0,
+        }
+    }
+}
+
+impl Processor for LoFi {
+    fn prepare(&mut self, sr: f32, _: usize) {
+        self.sr = sr;
+        let len = (sr * 0.06) as usize + 8;
+        self.delay = [DelayLine::new(len), DelayLine::new(len)];
+        self.last_cut = (f32::NAN, f32::NAN);
+    }
+    fn process(&mut self, _: &ProcessCtx, _: &[MidiEvent], l: &mut [f32], r: &mut [f32]) {
+        let sr = self.sr;
+        let (lo, hi) = (self.p.get(0), self.p.get(1).min(sr * 0.45));
+        if (lo, hi) != self.last_cut {
+            self.last_cut = (lo, hi);
+            for ch in &mut self.cut {
+                // 24 dB/oct on both sides: a narrow, "small speaker" band
+                ch[0].set(BiquadKind::HighPass, sr, lo, 0.54, 0.0);
+                ch[1].set(BiquadKind::HighPass, sr, lo, 1.31, 0.0);
+                ch[2].set(BiquadKind::LowPass, sr, hi, 0.54, 0.0);
+                ch[3].set(BiquadKind::LowPass, sr, hi, 1.31, 0.0);
+            }
+        }
+        let bits = self.p.get(2);
+        let levels = 2f32.powf(bits - 1.0);
+        let quantize = bits < 15.9;
+        let hold_step = (sr / self.p.get(3).max(100.0)).max(1.0);
+        let sat = self.p.get(4) / 100.0;
+        let drive = 1.0 + sat * 6.0;
+        let wow = self.p.get(5) / 100.0;
+        let flutter = self.p.get(6) / 100.0;
+        let hiss = self.p.get(7) / 100.0;
+        let crackle = self.p.get(8) / 100.0;
+        let width = self.p.get(9) / 100.0;
+        let mix = self.p.get(10) / 100.0;
+        let out = db_to_gain(self.p.get(11));
+        let base = 0.012 * sr;
+        for i in 0..l.len() {
+            let (dl, dr) = (l[i], r[i]);
+            // tape transport: slow wandering wow + fast flutter (shared by both channels)
+            self.wow_phase = (self.wow_phase + 0.55 / sr) % 1.0;
+            self.flutter_phase = (self.flutter_phase + 6.3 / sr) % 1.0;
+            self.wow_drift = (self.wow_drift * 0.9998 + self.noise.next() * 0.0004).clamp(-1.0, 1.0);
+            let wobble = wow * (0.004 * sr) * (0.7 * (self.wow_phase * 2.0 * PI).sin() + 0.6 * self.wow_drift)
+                + flutter * (0.00035 * sr) * (self.flutter_phase * 2.0 * PI).sin();
+            // vinyl crackle: sparse random clicks, softened
+            if crackle > 0.0 && self.noise.unit() < crackle * crackle * 40.0 / sr {
+                self.crackle = self.noise.next() * (0.15 + 0.5 * self.noise.unit());
+            }
+            self.crackle_lp += (self.crackle - self.crackle_lp) * 0.45;
+            self.crackle *= 0.6;
+            let pop = self.crackle_lp * crackle;
+            self.counter += 1.0;
+            let sample_now = self.counter >= hold_step;
+            if sample_now {
+                self.counter -= hold_step;
+            }
+            let mut ys = [0.0f32; 2];
+            for (ch, x) in [dl, dr].into_iter().enumerate() {
+                // saturation (tape compression, normalized)
+                let x = if sat > 0.0 { soft_clip(x * drive) / drive.powf(0.6) } else { x };
+                self.delay[ch].write(x);
+                let mut y = self.delay[ch].read(base + wobble);
+                for f in &mut self.cut[ch] {
+                    y = f.process(y);
+                }
+                // sampler: sample-rate reduction and bit depth
+                if sample_now {
+                    self.hold[ch] = if quantize {
+                        let dither = self.noise.next() * 0.5 / levels;
+                        ((y + dither) * levels).round() / levels
+                    } else {
+                        y
+                    };
+                }
+                y = if hold_step > 1.01 || quantize { self.hold[ch] } else { y };
+                // hiss: soft, slightly dark noise
+                let n = self.noise.next();
+                self.hiss_lp[ch] += (n - self.hiss_lp[ch]) * 0.35;
+                y += self.hiss_lp[ch] * hiss * 0.02 + pop;
+                ys[ch] = y;
+            }
+            let m = (ys[0] + ys[1]) * 0.5;
+            let s = (ys[0] - ys[1]) * 0.5 * width;
+            l[i] = (dl * (1.0 - mix) + (m + s) * mix) * out;
+            r[i] = (dr * (1.0 - mix) + (m - s) * mix) * out;
+        }
+    }
+}
+
+// ------------------------------------------------------------ Wah-Wah ----
+
+pub const WAH_PARAMS: &[P] = &[
+    P::choice("Mode", &["Auto (Envelope)", "LFO", "Pedal"], 0),
+    P::lin("Pedal", 0.0, 100.0, 50.0, "%"),
+    P::exp("Low Freq", 150.0, 1200.0, 350.0, "Hz"),
+    P::exp("High Freq", 800.0, 5000.0, 2200.0, "Hz"),
+    P::lin("Resonance", 0.0, 100.0, 70.0, "%"),
+    P::lin("Sensitivity", 0.0, 100.0, 60.0, "%"),
+    P::exp("Attack", 1.0, 200.0, 8.0, "ms"),
+    P::exp("Release", 10.0, 1000.0, 120.0, "ms"),
+    P::exp("LFO Rate", 0.05, 12.0, 1.5, "Hz"),
+    P::lin("Drive", 0.0, 24.0, 0.0, "dB"),
+    P::lin("Mix", 0.0, 100.0, 100.0, "%"),
+];
+
+/// Classic wah: a resonant band-pass swept by the playing level, an LFO or a pedal.
+pub struct Wah {
+    p: Arc<ParamSet>,
+    sr: f32,
+    svf: [Svf; 2],
+    env: f32,
+    phase: f32,
+    pos: Smooth,
+}
+
+impl Wah {
+    pub fn new(p: Arc<ParamSet>) -> Self {
+        Self { p, sr: 48000.0, svf: [Svf::default(); 2], env: 0.0, phase: 0.0, pos: Smooth::default() }
+    }
+}
+
+impl Processor for Wah {
+    fn prepare(&mut self, sr: f32, _: usize) {
+        self.sr = sr;
+        self.pos = Smooth::new(sr, 15.0);
+    }
+    fn process(&mut self, _: &ProcessCtx, _: &[MidiEvent], l: &mut [f32], r: &mut [f32]) {
+        let sr = self.sr;
+        let mode = self.p.get(0) as usize;
+        let pedal = self.p.get(1) / 100.0;
+        let lo = self.p.get(2);
+        let hi = self.p.get(3).max(lo * 1.2);
+        let res = 0.55 + 0.43 * self.p.get(4) / 100.0;
+        let sens = self.p.get(5) / 100.0;
+        let att = (-1.0 / (self.p.get(6) * 0.001 * sr)).exp();
+        let rel = (-1.0 / (self.p.get(7) * 0.001 * sr)).exp();
+        let rate = self.p.get(8) / sr;
+        let drive = db_to_gain(self.p.get(9));
+        let mix = self.p.get(10) / 100.0;
+        // a resonant peak gets louder as Q rises: keep the level steady
+        let comp = 1.0 + 1.6 * self.p.get(4) / 100.0;
+        for i in 0..l.len() {
+            let (dl, dr) = (l[i], r[i]);
+            let target = match mode {
+                0 => {
+                    let lvl = (dl.abs() + dr.abs()) * 0.5;
+                    let c = if lvl > self.env { att } else { rel };
+                    self.env = lvl + (self.env - lvl) * c;
+                    (self.env * (2.0 + 30.0 * sens * sens)).min(1.0)
+                }
+                1 => {
+                    self.phase = (self.phase + rate) % 1.0;
+                    0.5 - 0.5 * (self.phase * 2.0 * PI).cos()
+                }
+                _ => pedal,
+            };
+            let pos = self.pos.next(target);
+            let f = lo * (hi / lo).powf(pos);
+            for (ch, (buf, dry)) in [(&mut *l, dl), (&mut *r, dr)].into_iter().enumerate() {
+                self.svf[ch].set(sr, f, res);
+                let x = if drive > 1.0 { soft_clip(dry * drive) / drive.sqrt() } else { dry };
+                let o = self.svf[ch].process(x);
+                // mostly band-pass with a little low end, like the real pedal
+                let wet = (o.bp * 1.4 + o.lp * 0.25) / comp * 1.6;
+                buf[i] = dry * (1.0 - mix) + wet * mix;
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------ Formant Filter ----
+
+const VOWELS: &[&str] = &["A", "E", "I", "O", "U"];
+/// First three formants (Hz) and their relative gains.
+const VOWEL_FORMANTS: [[(f32, f32); 3]; 5] = [
+    [(800.0, 1.0), (1150.0, 0.5), (2900.0, 0.25)],
+    [(400.0, 1.0), (1700.0, 0.4), (2600.0, 0.25)],
+    [(300.0, 1.0), (2200.0, 0.3), (3000.0, 0.2)],
+    [(450.0, 1.0), (800.0, 0.55), (2830.0, 0.15)],
+    [(325.0, 1.0), (700.0, 0.35), (2530.0, 0.1)],
+];
+
+pub const FORMANT_PARAMS: &[P] = &[
+    P::choice("Vowel A", VOWELS, 0),
+    P::choice("Vowel B", VOWELS, 3),
+    P::lin("Morph", 0.0, 100.0, 0.0, "%"),
+    P::exp("LFO Rate", 0.02, 10.0, 0.5, "Hz"),
+    P::lin("LFO Depth", 0.0, 100.0, 0.0, "%"),
+    P::lin("Shift", -12.0, 12.0, 0.0, "st"),
+    P::lin("Resonance", 0.0, 100.0, 70.0, "%"),
+    P::lin("Mix", 0.0, 100.0, 100.0, "%"),
+    P::lin("Output", -24.0, 12.0, 0.0, "dB"),
+];
+
+/// Talking filter: three band-passes on vowel formants, morphing between two vowels.
+pub struct Formant {
+    p: Arc<ParamSet>,
+    sr: f32,
+    bands: [[Svf; 3]; 2],
+    phase: f32,
+    morph: Smooth,
+}
+
+impl Formant {
+    pub fn new(p: Arc<ParamSet>) -> Self {
+        Self { p, sr: 48000.0, bands: [[Svf::default(); 3]; 2], phase: 0.0, morph: Smooth::default() }
+    }
+}
+
+impl Processor for Formant {
+    fn prepare(&mut self, sr: f32, _: usize) {
+        self.sr = sr;
+        self.morph = Smooth::new(sr, 20.0);
+    }
+    fn process(&mut self, _: &ProcessCtx, _: &[MidiEvent], l: &mut [f32], r: &mut [f32]) {
+        let sr = self.sr;
+        let va = VOWEL_FORMANTS[(self.p.get(0) as usize).min(4)];
+        let vb = VOWEL_FORMANTS[(self.p.get(1) as usize).min(4)];
+        let morph = self.p.get(2) / 100.0;
+        let rate = self.p.get(3) / sr;
+        let depth = self.p.get(4) / 100.0;
+        let shift = 2f32.powf(self.p.get(5) / 12.0);
+        let res = 0.6 + 0.37 * self.p.get(6) / 100.0;
+        let mix = self.p.get(7) / 100.0;
+        let out = db_to_gain(self.p.get(8));
+        for i in 0..l.len() {
+            self.phase = (self.phase + rate) % 1.0;
+            let lfo = 0.5 - 0.5 * (self.phase * 2.0 * PI).cos();
+            let m = self.morph.next((morph + depth * lfo).clamp(0.0, 1.0));
+            for (ch, buf) in [&mut *l, &mut *r].into_iter().enumerate() {
+                let x = buf[i];
+                let mut wet = 0.0;
+                for k in 0..3 {
+                    let f = (va[k].0 * (vb[k].0 / va[k].0).powf(m)) * shift;
+                    let g = va[k].1 + (vb[k].1 - va[k].1) * m;
+                    self.bands[ch][k].set(sr, f, res);
+                    wet += self.bands[ch][k].process(x).bp * g;
+                }
+                buf[i] = (x * (1.0 - mix) + wet * 2.2 * mix) * out;
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------- Ladder Filter ----
+
+pub const LADDER_PARAMS: &[P] = &[
+    P::choice("Mode", &["Low Pass 24", "Low Pass 12", "Band Pass", "High Pass"], 0),
+    P::exp("Cutoff", 30.0, 18000.0, 1500.0, "Hz"),
+    P::lin("Resonance", 0.0, 100.0, 30.0, "%"),
+    P::lin("Drive", 0.0, 24.0, 6.0, "dB"),
+    P::exp("LFO Rate", 0.01, 20.0, 0.5, "Hz"),
+    P::lin("LFO Depth", 0.0, 100.0, 0.0, "%"),
+    P::lin("Mix", 0.0, 100.0, 100.0, "%"),
+    P::lin("Output", -24.0, 12.0, 0.0, "dB"),
+];
+
+/// Warm 4-pole transistor-ladder style filter (tanh stages, resonance feedback).
+pub struct Ladder {
+    p: Arc<ParamSet>,
+    sr: f32,
+    s: [[f32; 4]; 2],
+    phase: f32,
+    cutoff: Smooth,
+}
+
+impl Ladder {
+    pub fn new(p: Arc<ParamSet>) -> Self {
+        Self { p, sr: 48000.0, s: [[0.0; 4]; 2], phase: 0.0, cutoff: Smooth::default() }
+    }
+}
+
+impl Processor for Ladder {
+    fn prepare(&mut self, sr: f32, _: usize) {
+        self.sr = sr;
+        self.cutoff = Smooth::new(sr, 20.0);
+        self.cutoff.value = 1500.0;
+    }
+    fn process(&mut self, _: &ProcessCtx, _: &[MidiEvent], l: &mut [f32], r: &mut [f32]) {
+        let sr = self.sr;
+        let mode = self.p.get(0) as usize;
+        let base = self.p.get(1);
+        let k = 3.9 * self.p.get(2) / 100.0;
+        let drive = db_to_gain(self.p.get(3));
+        let rate = self.p.get(4) / sr;
+        let depth = self.p.get(5) / 100.0;
+        let mix = self.p.get(6) / 100.0;
+        let out = db_to_gain(self.p.get(7));
+        for i in 0..l.len() {
+            self.phase = (self.phase + rate) % 1.0;
+            let lfo = (self.phase * 2.0 * PI).sin();
+            let fc = self.cutoff.next((base * 2f32.powf(lfo * depth * 3.0)).clamp(20.0, sr * 0.42));
+            // one-pole coefficient with frequency warping
+            let g = 1.0 - (-2.0 * PI * fc / sr).exp();
+            for (ch, buf) in [&mut *l, &mut *r].into_iter().enumerate() {
+                let x = buf[i];
+                let st = &mut self.s[ch];
+                // passband gain compensation keeps the level up as resonance rises
+                let input = (x * drive * (1.0 + 0.5 * k) - k * st[3]).tanh();
+                st[0] += g * (input - st[0]);
+                st[1] += g * (st[0].tanh() - st[1]);
+                st[2] += g * (st[1].tanh() - st[2]);
+                st[3] += g * (st[2].tanh() - st[3]);
+                let y = match mode {
+                    0 => st[3],
+                    1 => st[1],
+                    2 => (st[1] - st[3]) * 2.0,
+                    _ => input - st[3],
+                } / drive.sqrt();
+                buf[i] = (x * (1.0 - mix) + y * mix) * out;
+            }
         }
     }
 }

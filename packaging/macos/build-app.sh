@@ -39,6 +39,18 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/wavesmith.icns"
 
+# project file (.wsp) icon
+FILESET="$WORK/wavesmith-project.iconset"
+mkdir -p "$FILESET"
+for s in 16 32 128 256 512; do
+    cp "$ROOT/assets/file-icons/wavesmith-file-$s.png" "$FILESET/icon_${s}x${s}.png"
+    d=$((s * 2))
+    if [ -f "$ROOT/assets/file-icons/wavesmith-file-$d.png" ]; then
+        cp "$ROOT/assets/file-icons/wavesmith-file-$d.png" "$FILESET/icon_${s}x${s}@2x.png"
+    fi
+done
+iconutil -c icns "$FILESET" -o "$APP/Contents/Resources/wavesmith-project.icns"
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,6 +69,29 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Wavesmith records audio from your microphone or audio interface.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Wavesmith Project</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>CFBundleTypeIconFile</key><string>wavesmith-project</string>
+            <key>LSItemContentTypes</key><array><string>app.wavesmith.project</string></array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>app.wavesmith.project</string>
+            <key>UTTypeDescription</key><string>Wavesmith Project</string>
+            <key>UTTypeIconFile</key><string>wavesmith-project</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.json</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>wsp</string></array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
