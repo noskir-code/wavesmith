@@ -3,10 +3,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-
-use iced::widget::canvas;
-use iced::{Subscription, Task, Theme, keyboard};
 
 use crate::audio::{AudioSource, EditOp, ExportFormat};
 use crate::engine::Engine;
@@ -95,7 +91,7 @@ pub enum Dock {
 }
 
 /// Pinnacle Studio-style workflow steps shown in the workflow bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Workflow {
     Import,
     Compose,
@@ -133,37 +129,51 @@ impl Workflow {
             Workflow::Export => "Step 5 — save and render your song",
         }
     }
-    /// The docked window each step opens.
+    /// The editor panel each workspace shows.
     pub fn dock(self) -> Dock {
         match self {
-            Workflow::Import => Dock::Samples,
+            Workflow::Import => Dock::AudioEditor,
             Workflow::Compose => Dock::PianoRoll,
             Workflow::Edit => Dock::AudioEditor,
             Workflow::Mix => Dock::Mixer,
             Workflow::Export => Dock::Export,
         }
     }
-    pub fn of(dock: Dock) -> Option<Workflow> {
-        Some(match dock {
-            Dock::Explorer | Dock::Samples => Workflow::Import,
-            Dock::PianoRoll | Dock::ChannelRack | Dock::Plugins => Workflow::Compose,
-            Dock::AudioEditor => Workflow::Edit,
-            Dock::Mixer => Workflow::Mix,
-            Dock::Export => Workflow::Export,
-        })
+    /// The browser tab each workspace shows.
+    pub fn browser(self) -> Dock {
+        match self {
+            Workflow::Import | Workflow::Edit | Workflow::Export => Dock::Samples,
+            Workflow::Compose | Workflow::Mix => Dock::Plugins,
+        }
     }
 }
 
 impl Dock {
-    /// Tabs of the window docking area (Acid Pro naming).
-    pub const ALL: [Dock; 8] =
-        [Dock::Explorer, Dock::Samples, Dock::Mixer, Dock::Plugins, Dock::AudioEditor, Dock::PianoRoll, Dock::ChannelRack, Dock::Export];
+    /// Tabs of the editor panel (Premiere-style "source monitor" area).
+    pub const EDITORS: [Dock; 5] = [Dock::Mixer, Dock::PianoRoll, Dock::ChannelRack, Dock::AudioEditor, Dock::Export];
+    /// Tabs of the browser panel (FL Studio browser / Premiere project panel).
+    pub const BROWSERS: [Dock; 3] = [Dock::Samples, Dock::Explorer, Dock::Plugins];
+    pub fn is_browser(self) -> bool {
+        Self::BROWSERS.contains(&self)
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Dock::Explorer => "▤",
+            Dock::Samples => "♪",
+            Dock::Mixer => "≡",
+            Dock::Plugins => "◈",
+            Dock::AudioEditor => "✄",
+            Dock::PianoRoll => "♫",
+            Dock::ChannelRack => "▦",
+            Dock::Export => "↑",
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
-            Dock::Explorer => "Explorer",
+            Dock::Explorer => "Files",
             Dock::Samples => "Samples",
-            Dock::Mixer => "Mixing Console",
-            Dock::Plugins => "Plug-In Manager",
+            Dock::Mixer => "Mixer",
+            Dock::Plugins => "Plug-ins",
             Dock::AudioEditor => "Clip Editor",
             Dock::PianoRoll => "Piano Roll",
             Dock::ChannelRack => "Channel Rack",
@@ -179,23 +189,8 @@ pub enum InstTarget {
     Replace(Id),
 }
 
-/// What a cascading popup menu shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PopupKind {
-    Presets(DevRef),
-    Instruments(InstTarget),
-    /// Effects to insert on a track (`None` = master bus).
-    Effects(Option<Id>),
-}
-
-/// An open cascading popup menu in a window.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Popup {
-    pub window: iced::window::Id,
-    pub kind: PopupKind,
-    /// Category whose submenu is open.
-    pub category: Option<String>,
-}
+/// Id of a dedicated tool window (an OS window / egui viewport).
+pub type WinId = u64;
 
 /// Dedicated floating windows (Acid's "Track FX" / "Soft Synth Properties").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,16 +199,6 @@ pub enum ToolWindow {
     FxChain { track: Option<Id>, selected: Option<Id> },
     /// Instrument of an instrument track.
     Instrument { track: Id },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Menu {
-    File,
-    Edit,
-    Insert,
-    Transport,
-    Options,
-    Help,
 }
 
 /// Reference to a device slot: `track == None` means the master bus.
@@ -256,10 +241,10 @@ pub enum ClipEdit {
 #[derive(Clone, Debug)]
 pub enum Message {
     Tick,
-    Key(keyboard::Event),
+    Key(crate::shortcuts::KeyInput),
     FileDropped(PathBuf),
-    Menu(Option<Menu>),
-    Noop,
+    /// File dragged from the browser onto a track lane (track, beat).
+    InsertFileAt(PathBuf, Option<Id>, f64),
 
     // transport
     TogglePlay,
@@ -317,7 +302,8 @@ pub enum Message {
     TrackArm(Id),
     TrackMonitor(Id),
     TrackRename(Id, String),
-    TrackColor(Id),
+    /// Set a track's color (from the palette or the custom picker).
+    TrackColor(Id, [u8; 3]),
     TrackMove(Id, i32),
     MasterVolume(f32),
     MasterPan(f32),
@@ -418,18 +404,18 @@ pub enum Message {
     // dock
     Dock(Dock),
     ToggleDock,
+    ToggleBrowser,
+    ToggleInspector,
 
     // dedicated windows
     OpenFxChain(Option<Id>, Option<Id>),
     OpenInstrument(Id),
-    FxSelect(iced::window::Id, Id),
+    FxSelect(WinId, Id),
     ReplaceInstrument(Id, DeviceChoice),
     KeyNote(Id, u8, bool),
     KeyGlide(Id, u8, u8),
     PlayFromStart,
-    WindowOpened(#[allow(dead_code)] iced::window::Id),
-    WindowCloseRequested(iced::window::Id),
-    WindowClosed(iced::window::Id),
+    WindowClosed(WinId),
 
     // Discord Rich Presence
     ToggleDiscord,
@@ -441,12 +427,7 @@ pub enum Message {
     PresetNameText(String),
     SavePreset(DevRef),
     DeletePreset(DevRef),
-    OpenPopup(iced::window::Id, PopupKind),
-    ClosePopup,
-    PopupCategory(String),
-    /// Hovered category in the main window's Insert menu.
-    MenuCategory(String),
-    InstrumentTab(iced::window::Id, bool),
+    InstrumentTab(WinId, bool),
     ChannelOpt(Id, crate::midifx::ChannelOptions),
 }
 
@@ -524,23 +505,6 @@ pub struct Settings {
     pub midi_ports: Vec<String>,
 }
 
-#[derive(Default)]
-pub struct Caches {
-    pub timeline: canvas::Cache,
-    pub ruler: canvas::Cache,
-    pub piano: canvas::Cache,
-    pub wave: canvas::Cache,
-}
-
-impl Caches {
-    pub fn clear(&self) {
-        self.timeline.clear();
-        self.ruler.clear();
-        self.piano.clear();
-        self.wave.clear();
-    }
-}
-
 pub struct App {
     pub project: Project,
     pub pool: AudioPool,
@@ -556,12 +520,20 @@ pub struct App {
     pub sel_track: Option<Id>,
     pub sel_clip: Option<(Id, Id)>,
     pub sel_device: Option<DevRef>,
+    /// Tab of the editor panel (mixer, piano roll, ...).
     pub dock: Dock,
     pub dock_visible: bool,
+    /// Tab of the browser panel (samples, files, plug-ins).
+    pub browser_tab: Dock,
+    pub browser_visible: bool,
+    pub inspector_visible: bool,
+    pub workspace: Workflow,
     pub tool: Tool,
     pub snap: Snap,
     pub px_per_beat: f32,
     pub scroll_beats: f64,
+    /// Width of the timeline lanes in pixels (set by the view each frame).
+    pub timeline_w: std::cell::Cell<f32>,
     pub pr: PianoRollView,
     pub wave_sel: Option<(usize, usize)>,
 
@@ -576,7 +548,6 @@ pub struct App {
     pub project_path: Option<PathBuf>,
     pub dirty: bool,
     pub status: String,
-    pub menu: Option<Menu>,
     pub bpm_text: String,
     pub browser: BrowserState,
     pub samples: SamplesState,
@@ -586,25 +557,25 @@ pub struct App {
     pub shortcut_editor: Option<ShortcutEditor>,
     pub export_format: ExportFormat,
     pub exporting: bool,
-    pub caches: Caches,
     pub clipboard: Option<Clip>,
     pub typing_keyboard: bool,
     pub held_keys: Vec<u8>,
     pub preview_notes: Vec<u8>,
     pub output_device: Option<String>,
     pub input_device: Option<String>,
-    pub main_window: Option<iced::window::Id>,
-    pub windows: HashMap<iced::window::Id, ToolWindow>,
+    pub windows: HashMap<WinId, ToolWindow>,
+    pub next_window: WinId,
+    /// Tool window to bring to the front on the next frame.
+    pub focus_window: Option<WinId>,
+    /// Set by Quit: the shell closes the main window.
+    pub quit: bool,
     pub user: crate::settings::UserSettings,
     pub presence: Option<crate::discord::Presence>,
     /// User presets per built-in device id.
     pub user_presets: HashMap<String, Vec<crate::presets::UserPreset>>,
     pub preset_name_text: String,
-    /// Open cascading popup (presets / instruments / effects).
-    pub popup: Option<Popup>,
-    pub menu_category: Option<String>,
     /// Instrument windows showing the Channel Options tab.
-    pub channel_tab: std::collections::HashSet<iced::window::Id>,
+    pub channel_tab: std::collections::HashSet<WinId>,
 }
 
 impl App {
@@ -618,7 +589,7 @@ impl App {
         format!("{}{} — Wavesmith", name, if self.dirty { " *" } else { "" })
     }
 
-    pub fn title(&self, window: iced::window::Id) -> String {
+    pub fn title(&self, window: WinId) -> String {
         match self.windows.get(&window) {
             Some(ToolWindow::FxChain { track, .. }) => {
                 let owner = match track.and_then(|t| self.project.track(t)) {
@@ -636,32 +607,6 @@ impl App {
         }
     }
 
-    pub fn theme(&self, _window: iced::window::Id) -> Theme {
-        crate::ui::style::theme()
-    }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        let tick = iced::time::every(Duration::from_millis(30)).map(|_| Message::Tick);
-        let keys = keyboard::listen().map(Message::Key);
-        let drops = iced::event::listen_with(|event, _status, _id| match event {
-            iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
-            _ => None,
-        });
-        let close_req = iced::window::close_requests().map(Message::WindowCloseRequested);
-        let closed = iced::window::close_events().map(Message::WindowClosed);
-        Subscription::batch([tick, keys, drops, close_req, closed])
-    }
-
-    pub fn boot() -> (Self, Task<Message>) {
-        let mut app = Self::new();
-        crate::branding::set_dock_icon();
-        let (id, open) = iced::window::open(crate::branding::window_settings(
-            iced::Size::new(1500.0, 940.0),
-            iced::Size::new(980.0, 640.0),
-        ));
-        app.main_window = Some(id);
-        (app, open.map(Message::WindowOpened))
-    }
 }
 
 /// State of the keyboard shortcuts editor dialog.

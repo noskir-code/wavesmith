@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use iced::keyboard::{Key, Modifiers, key::Named};
+use egui::Key;
 
 /// A key plus modifiers, e.g. `Ctrl+Shift+S`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -19,14 +19,10 @@ pub struct Chord {
 }
 
 impl Chord {
-    /// Builds a chord from a key press; `None` for lone modifier keys.
-    pub fn from_event(key: &Key, mods: Modifiers) -> Option<Self> {
-        let key = match key {
-            Key::Character(c) => c.as_str().to_lowercase(),
-            Key::Named(n) => named_to_str(*n)?.to_string(),
-            Key::Unidentified => return None,
-        };
-        Some(Self { key, ctrl: mods.command(), shift: mods.shift(), alt: mods.alt() })
+    /// Builds a chord from a key press.
+    pub fn from_event(key: Key, mods: egui::Modifiers) -> Option<Self> {
+        let key = key_to_str(key)?;
+        Some(Self { key, ctrl: mods.command, shift: mods.shift, alt: mods.alt })
     }
 
     /// Parses "Ctrl+Shift+S", "Space", "F5", "Ctrl+=".
@@ -56,7 +52,7 @@ impl Chord {
         c.key = if key.chars().count() == 1 {
             key.to_lowercase()
         } else {
-            NAMED.iter().find(|(_, n)| n.eq_ignore_ascii_case(key)).map(|(_, n)| n.to_string())?
+            NAMED.iter().find(|n| n.eq_ignore_ascii_case(key)).map(|n| n.to_string())?
         };
         Some(c)
     }
@@ -82,38 +78,43 @@ impl std::fmt::Display for Chord {
     }
 }
 
-const NAMED: &[(Named, &str)] = &[
-    (Named::Space, "Space"),
-    (Named::Enter, "Enter"),
-    (Named::Tab, "Tab"),
-    (Named::Escape, "Esc"),
-    (Named::Backspace, "Backspace"),
-    (Named::Delete, "Del"),
-    (Named::Insert, "Insert"),
-    (Named::Home, "Home"),
-    (Named::End, "End"),
-    (Named::PageUp, "PageUp"),
-    (Named::PageDown, "PageDown"),
-    (Named::ArrowLeft, "Left"),
-    (Named::ArrowRight, "Right"),
-    (Named::ArrowUp, "Up"),
-    (Named::ArrowDown, "Down"),
-    (Named::F1, "F1"),
-    (Named::F2, "F2"),
-    (Named::F3, "F3"),
-    (Named::F4, "F4"),
-    (Named::F5, "F5"),
-    (Named::F6, "F6"),
-    (Named::F7, "F7"),
-    (Named::F8, "F8"),
-    (Named::F9, "F9"),
-    (Named::F10, "F10"),
-    (Named::F11, "F11"),
-    (Named::F12, "F12"),
+/// Named keys accepted in key chords.
+const NAMED: &[&str] = &[
+    "Space", "Enter", "Tab", "Esc", "Backspace", "Del", "Insert", "Home", "End", "PageUp", "PageDown", "Left", "Right", "Up",
+    "Down", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
 ];
 
-fn named_to_str(n: Named) -> Option<&'static str> {
-    NAMED.iter().find(|(k, _)| *k == n).map(|(_, s)| *s)
+/// Key name used in chords: a lower-case character ("s", "=", "1") or a named key.
+fn key_to_str(key: Key) -> Option<String> {
+    let s = match key {
+        Key::Escape => "Esc",
+        Key::Delete => "Del",
+        Key::Minus => "-",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        Key::Backslash => "\\",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Backtick => "`",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        k => k.name(),
+    };
+    if s.chars().count() == 1 {
+        return Some(s.to_lowercase());
+    }
+    NAMED.iter().find(|n| **n == s).map(|n| n.to_string())
+}
+
+/// A key press or release, as delivered to `App::update`.
+#[derive(Clone, Debug)]
+pub struct KeyInput {
+    pub chord: Chord,
+    pub pressed: bool,
+    pub repeat: bool,
 }
 
 /// Every command that can be bound to a key.

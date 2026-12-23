@@ -23,10 +23,11 @@ mod settings;
 mod shortcuts;
 mod about;
 mod samples;
+mod task;
 mod ui;
 mod update;
 
-fn main() -> iced::Result {
+fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     // Plug-in scanning runs in a child process so a crashing plug-in can't take the DAW down.
     if args.len() >= 4 && args[1] == "--scan-plugin" {
@@ -34,13 +35,12 @@ fn main() -> iced::Result {
     }
     // Taskbar/launcher icon integration (desktop entry on Linux).
     branding::integrate();
-    // A daemon: the main window plus dedicated instrument / FX chain windows.
-    iced::daemon(app::App::boot, app::App::update, app::App::view)
-        .title(app::App::title)
-        .subscription(app::App::subscription)
-        .theme(app::App::theme)
-        .antialiasing(true)
-        .run()
+    let options = eframe::NativeOptions {
+        viewport: branding::viewport("Wavesmith", [1560.0, 960.0], [1080.0, 680.0]),
+        ..Default::default()
+    };
+    // The main window; instrument / FX chain windows are extra viewports.
+    eframe::run_native("Wavesmith", options, Box::new(|cc| Ok(Box::new(ui::Shell::new(cc)))))
 }
 
 #[cfg(test)]

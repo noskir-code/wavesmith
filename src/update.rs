@@ -3,9 +3,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use iced::Task;
-use iced::keyboard::{self, Key, key::Named};
-use crate::shortcuts::Cmd;
+use crate::shortcuts::{Cmd, KeyInput};
+use crate::task::Task;
 
 use crate::app::*;
 use crate::audio;
@@ -42,25 +41,13 @@ fn typing_note(key: &str) -> Option<u8> {
 }
 
 impl App {
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: Message) -> Task {
         let is_tick = matches!(message, Message::Tick);
         if self.exporting && !matches!(message, Message::Tick | Message::ExportFinished(_)) {
             return Task::none();
         }
-        if !is_tick
-            && !matches!(
-                message,
-                Message::Menu(_) | Message::Key(_) | Message::MenuCategory(_) | Message::WindowOpened(_) | Message::WindowClosed(_)
-            )
-        {
-            self.menu = None;
-            self.menu_category = None;
-        }
-        let task = self.handle(message);
-        if !is_tick {
-            self.caches.clear();
-        }
-        task
+        let _ = is_tick;
+        self.handle(message)
     }
 
     fn selected_midi_clip_mut(&mut self) -> Option<(Id, &mut MidiClip)> {
@@ -98,9 +85,8 @@ impl App {
         }
     }
 
-    fn handle(&mut self, message: Message) -> Task<Message> {
+    fn handle(&mut self, message: Message) -> Task {
         match message {
-            Message::Noop => {}
             Message::Tick => self.tick(),
             Message::Key(ev) => return self.on_key(ev),
             Message::FileDropped(path) => {
@@ -115,9 +101,18 @@ impl App {
                     }
                 }
             }
-            Message::Menu(m) => {
-                self.menu = if self.menu == m { None } else { m };
-                self.menu_category = None;
+            Message::InsertFileAt(path, track, beat) => {
+                if audio::is_audio_file(&path) {
+                    // dropped below the last track: a new audio track
+                    let track = track.filter(|t| self.project.track(*t).is_some_and(|t| t.kind == TrackKind::Audio));
+                    self.import_audio_at(&path, track, beat.max(0.0));
+                } else if audio::is_midi_file(&path) {
+                    self.import_midi_file(&path);
+                } else if path.extension().is_some_and(|e| e == "wsp") {
+                    if let Err(e) = self.open_project(&path) {
+                        self.status = e;
+                    }
+                }
             }
 
             // ---------------- transport
@@ -298,7 +293,7 @@ impl App {
                     self.export_midi(&p);
                 }
             }
-            Message::Quit => return self.shutdown(),
+            Message::Quit => self.quit = true,
 
             // ---------------- edit
             Message::Undo => self.do_undo(),
@@ -380,7 +375,6 @@ impl App {
                 self.dirty = true;
             }
             Message::AddInstrumentTrack(choice) => {
-                self.popup = None;
                 let n = self.project.tracks.len();
                 let t = Track::new(choice.name(), TrackKind::Instrument, n);
                 let id = t.id;
@@ -468,10 +462,12 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Message::TrackColor(id) => {
-                if let Some(t) = self.project.track_mut(id) {
-                    let i = TRACK_COLORS.iter().position(|c| *c == t.color).map(|i| i + 1).unwrap_or(0);
-                    t.color = TRACK_COLORS[i % TRACK_COLORS.len()];
+            Message::TrackColor(id, color) => {
+                if let Some(t) = self.project.track_mut(id)
+                    && t.color != color
+                {
+                    t.color = color;
+                    self.dirty = true;
                 }
             }
             Message::TrackMove(id, d) => {
@@ -852,7 +848,6 @@ impl App {
 
             // ---------------- devices
             Message::AddDevice(track, choice, inst) => {
-                self.popup = None;
                 let Some(slot) = self.add_device(track, &choice, inst) else { return Task::none() };
                 // Show the new device in its dedicated window.
                 let is_inst = inst && track.and_then(|t| self.project.track(t)).is_some_and(|t| t.kind == TrackKind::Instrument);
@@ -952,24 +947,17 @@ impl App {
                 if needs_factory {
                     self.samples.generating = true;
                     self.status = "Rendering the factory sample library from the built-in instruments...".into();
-                    let (tx, rx) = iced::futures::channel::oneshot::channel();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::samples::generate_factory());
-                    });
-                    return Task::perform(async move { rx.await.unwrap_or_else(|_| Err("cancelled".into())) }, Message::SamplesGenerated);
+                    return Task::spawn(|| Message::SamplesGenerated(crate::samples::generate_factory()));
                 }
                 let favs = self.user.sample_favorites.clone();
-                let (tx, rx) = iced::futures::channel::oneshot::channel();
-                let s2 = src.clone();
-                std::thread::spawn(move || {
-                    let list = match &s2 {
+                return Task::spawn(move || {
+                    let list = match &src {
                         SampleSource::Factory => crate::samples::scan(&crate::samples::factory_dir()),
                         SampleSource::Favorites => crate::samples::entries_for(&favs),
                         SampleSource::Folder(p) => crate::samples::scan(p),
                     };
-                    let _ = tx.send(list);
+                    Message::SamplesScanned(src, list)
                 });
-                return Task::perform(async move { rx.await.unwrap_or_default() }, move |l| Message::SamplesScanned(src.clone(), l));
             }
             Message::SamplesScanned(src, list) => {
                 if src == self.samples.source {
@@ -1052,11 +1040,10 @@ impl App {
                 }
                 self.scanning = true;
                 self.status = "Scanning plug-ins (each plug-in is probed in a separate process)...".into();
-                let (tx, rx) = iced::futures::channel::oneshot::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(plugin::full_scan());
+                return Task::spawn(|| {
+                    let (l, e) = plugin::full_scan();
+                    Message::ScanFinished(l, e)
                 });
-                return Task::perform(async move { rx.await.unwrap_or_default() }, |(l, e)| Message::ScanFinished(l, e));
             }
             Message::ScanFinished(list, errors) => {
                 self.scanning = false;
@@ -1102,7 +1089,6 @@ impl App {
             Message::ShowAbout(b) => self.about = b,
             // "Keyboard Shortcuts" tab of the Settings dialog (false = back to Audio & MIDI)
             Message::OpenShortcuts(open) => {
-                self.menu = None;
                 self.about = false;
                 if open && self.settings.is_none() {
                     let _ = self.handle(Message::OpenSettings);
@@ -1139,6 +1125,17 @@ impl App {
                 return self.handle(Message::Seek(target.max(0.0)));
             }
 
+            Message::Dock(d) if d.is_browser() => {
+                if self.browser_tab == d && self.browser_visible {
+                    self.browser_visible = false;
+                } else {
+                    self.browser_tab = d;
+                    self.browser_visible = true;
+                    if d == Dock::Samples && !self.samples.loaded && !self.samples.scanning {
+                        return self.handle(Message::SamplesSource(self.samples.source.clone()));
+                    }
+                }
+            }
             Message::Dock(d) => {
                 if self.dock == d && self.dock_visible {
                     self.dock_visible = false;
@@ -1148,18 +1145,28 @@ impl App {
                     if d == Dock::PianoRoll {
                         self.focus_piano_roll();
                     }
-                    if d == Dock::Samples && !self.samples.loaded && !self.samples.scanning {
-                        return self.handle(Message::SamplesSource(self.samples.source.clone()));
-                    }
                 }
             }
             Message::ToggleDock => self.dock_visible = !self.dock_visible,
+            Message::ToggleBrowser => {
+                self.browser_visible = !self.browser_visible;
+                if self.browser_visible && self.browser_tab == Dock::Samples && !self.samples.loaded && !self.samples.scanning {
+                    return self.handle(Message::SamplesSource(self.samples.source.clone()));
+                }
+            }
+            Message::ToggleInspector => self.inspector_visible = !self.inspector_visible,
             Message::Workflow(w) => {
-                let d = w.dock();
-                // stay on a window of the same step (e.g. Channel Rack while composing)
-                let d = if Workflow::of(self.dock) == Some(w) { self.dock } else { d };
-                if !(self.dock == d && self.dock_visible) {
-                    return self.handle(Message::Dock(d));
+                // Premiere-style workspaces: each one arranges the panels for a step
+                self.workspace = w;
+                self.dock = w.dock();
+                self.dock_visible = true;
+                self.browser_visible = true;
+                self.browser_tab = w.browser();
+                if self.dock == Dock::PianoRoll {
+                    self.focus_piano_roll();
+                }
+                if self.browser_tab == Dock::Samples && !self.samples.loaded && !self.samples.scanning {
+                    return self.handle(Message::SamplesSource(self.samples.source.clone()));
                 }
             }
             Message::ToggleWorkflowBar => {
@@ -1177,7 +1184,6 @@ impl App {
                 }
             }
             Message::ReplaceInstrument(track, choice) => {
-                self.popup = None;
                 self.add_device(Some(track), &choice, true);
             }
             Message::KeyNote(track, pitch, on) => self.key_note(track, pitch, on),
@@ -1192,21 +1198,7 @@ impl App {
                 });
                 self.scroll_beats = 0.0;
             }
-            Message::WindowOpened(_) => {}
-            Message::WindowCloseRequested(id) => {
-                if Some(id) == self.main_window {
-                    return self.shutdown();
-                }
-                self.windows.remove(&id);
-                return iced::window::close(id);
-            }
             Message::WindowClosed(id) => {
-                if Some(id) == self.main_window {
-                    return self.shutdown();
-                }
-                if self.popup.as_ref().is_some_and(|m| m.window == id) {
-                    self.popup = None;
-                }
                 self.channel_tab.remove(&id);
                 self.windows.remove(&id);
             }
@@ -1214,31 +1206,8 @@ impl App {
             // ---------------- Discord
             // ---------------- presets
             Message::LoadPreset(r, choice) => {
-                self.popup = None;
                 self.load_preset(r, &choice);
             }
-            Message::OpenPopup(window, kind) => {
-                // toggle; presets open on the category of the current preset
-                if self.popup.as_ref().is_some_and(|m| m.window == window && m.kind == kind) {
-                    self.popup = None;
-                } else {
-                    let category = match kind {
-                        PopupKind::Presets(dev) => self
-                            .device_slot(&dev)
-                            .and_then(|s| s.preset.clone())
-                            .and_then(|p| p.split_once(" / ").map(|(c, _)| c.to_string())),
-                        _ => None,
-                    };
-                    self.popup = Some(Popup { window, kind, category });
-                }
-            }
-            Message::ClosePopup => self.popup = None,
-            Message::PopupCategory(c) => {
-                if let Some(m) = &mut self.popup {
-                    m.category = Some(c);
-                }
-            }
-            Message::MenuCategory(c) => self.menu_category = Some(c),
             Message::InstrumentTab(window, channel) => {
                 if channel {
                     self.channel_tab.insert(window);
@@ -1273,7 +1242,6 @@ impl App {
                 self.load_preset(r, &choice);
             }
             Message::PresetInit(r) => {
-                self.popup = None;
                 if let Some(c) = self.device_slot(&r).and_then(|s| s.control.clone()) {
                     crate::presets::apply(c.as_ref(), std::iter::empty());
                 }
@@ -1346,7 +1314,7 @@ impl App {
     }
 
     /// Opens (or focuses) a dedicated tool window.
-    pub fn open_tool_window(&mut self, kind: ToolWindow) -> Task<Message> {
+    pub fn open_tool_window(&mut self, kind: ToolWindow) -> Task {
         let same_target = |a: &ToolWindow, b: &ToolWindow| match (a, b) {
             (ToolWindow::FxChain { track: x, .. }, ToolWindow::FxChain { track: y, .. }) => x == y,
             (ToolWindow::Instrument { track: x }, ToolWindow::Instrument { track: y }) => x == y,
@@ -1356,33 +1324,38 @@ impl App {
             if let (ToolWindow::FxChain { selected: s, .. }, ToolWindow::FxChain { selected: Some(new), .. }) = (existing, kind) {
                 *s = Some(new);
             }
-            return iced::window::gain_focus(*id);
+            self.focus_window = Some(*id);
+            return Task::none();
         }
-        let size = match kind {
-            ToolWindow::FxChain { .. } => iced::Size::new(860.0, 470.0),
-            ToolWindow::Instrument { .. } => iced::Size::new(860.0, 580.0),
-        };
-        let (id, open) = iced::window::open(crate::branding::window_settings(size, iced::Size::new(520.0, 320.0)));
+        let id = self.next_window;
+        self.next_window += 1;
         self.windows.insert(id, kind);
-        open.map(Message::WindowOpened)
+        Task::none()
     }
 
-    fn close_windows_where(&mut self, f: impl Fn(ToolWindow) -> bool) -> Task<Message> {
-        let ids: Vec<iced::window::Id> = self.windows.iter().filter(|(_, k)| f(**k)).map(|(id, _)| *id).collect();
+    fn close_windows_where(&mut self, f: impl Fn(ToolWindow) -> bool) -> Task {
+        let ids: Vec<WinId> = self.windows.iter().filter(|(_, k)| f(**k)).map(|(id, _)| *id).collect();
         for id in &ids {
             self.windows.remove(id);
+            self.channel_tab.remove(id);
         }
-        Task::batch(ids.into_iter().map(iced::window::close))
+        Task::none()
     }
 
-    /// Closes plug-in editors, stops Discord presence and exits.
-    fn shutdown(&mut self) -> Task<Message> {
+    /// Closes plug-in editors, stops Discord presence and saves the settings.
+    /// Called once when the main window closes.
+    pub fn shutdown(&mut self) {
         for c in self.all_controls() {
             c.close_editor();
         }
+        self.windows.clear();
         self.presence = None;
         self.user.save();
-        iced::exit()
+    }
+
+    /// A plug-in editor window is open (it needs regular idle calls).
+    pub fn has_open_editor(&self) -> bool {
+        self.all_controls().iter().any(|c| c.editor_open())
     }
 
     pub fn restart_presence(&mut self) {
@@ -1502,7 +1475,7 @@ impl App {
         // follow playhead
         if playing {
             let beat = self.playhead_beats();
-            let visible = 1400.0 / self.px_per_beat as f64;
+            let visible = self.timeline_w.get().max(200.0) as f64 / self.px_per_beat as f64;
             if beat > self.scroll_beats + visible * 0.9 || beat < self.scroll_beats {
                 self.scroll_beats = (beat - visible * 0.1).max(0.0);
             }
@@ -1523,81 +1496,76 @@ impl App {
         let _ = Ordering::Relaxed;
     }
 
-    fn on_key(&mut self, ev: keyboard::Event) -> Task<Message> {
-        use crate::shortcuts::Chord;
-        match ev {
-            keyboard::Event::KeyPressed { key, modifiers, repeat, .. } => {
-                let esc = key == Key::Named(Named::Escape);
-                // shortcut editor: capture the next key for the selected slot
-                if let Some(ed) = &mut self.shortcut_editor {
-                    if let Some((cmd, slot)) = ed.capture {
-                        if esc {
-                            ed.capture = None;
-                            ed.notice.clear();
-                        } else if let Some(chord) = Chord::from_event(&key, modifiers) {
-                            let label = chord.to_string();
-                            let taken = self.keymap.assign(cmd, slot, chord);
-                            self.keymap.save();
-                            let ed = self.shortcut_editor.as_mut().unwrap();
-                            ed.capture = None;
-                            ed.notice = match taken {
-                                Some(t) => format!("{label} moved from \"{}\" to \"{}\"", crate::shortcuts::info(t).label, crate::shortcuts::info(cmd).label),
-                                None => format!("{label} → {}", crate::shortcuts::info(cmd).label),
-                            };
-                        }
-                        return Task::none();
-                    }
-                    if esc {
-                        self.shortcut_editor = None;
-                        self.settings = None;
-                    }
-                    return Task::none();
-                }
-                if self.settings.is_some() {
-                    if esc {
-                        self.settings = None;
-                    }
-                    return Task::none();
-                }
-                // Esc closes whatever is open before acting as a shortcut
-                if esc && (self.menu.is_some() || self.popup.is_some() || self.about) {
-                    self.menu = None;
-                    self.popup = None;
-                    self.about = false;
-                    return Task::none();
-                }
-                let Some(chord) = Chord::from_event(&key, modifiers) else { return Task::none() };
-                // typing keyboard: plain letters play notes first
-                if self.typing_keyboard && chord.is_plain_char() && !chord.shift {
-                    if let Some(n) = typing_note(&chord.key) {
-                        if !repeat && !self.held_keys.contains(&n) {
-                            self.held_keys.push(n);
-                            self.live_note(n, true, 100);
-                        }
-                        return Task::none();
-                    }
-                }
-                if let Some(cmd) = self.keymap.lookup(&chord) {
-                    // holding a transport key must not retrigger it
-                    if repeat && !matches!(
-                        cmd,
-                        Cmd::CursorBeatBack | Cmd::CursorBeatForward | Cmd::CursorBarBack | Cmd::CursorBarForward | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::Undo | Cmd::Redo
-                    ) {
-                        return Task::none();
-                    }
-                    let msg = self.command_message(cmd);
-                    return self.handle(msg);
+    fn on_key(&mut self, ev: KeyInput) -> Task {
+        let KeyInput { chord, pressed, repeat } = ev;
+        if !pressed {
+            if self.typing_keyboard {
+                if let Some(n) = typing_note(&chord.key) {
+                    self.held_keys.retain(|k| *k != n);
+                    self.live_note(n, false, 0);
                 }
             }
-            keyboard::Event::KeyReleased { key: Key::Character(c), .. } => {
-                if self.typing_keyboard {
-                    if let Some(n) = typing_note(&c.as_str().to_lowercase()) {
-                        self.held_keys.retain(|k| *k != n);
-                        self.live_note(n, false, 0);
-                    }
+            return Task::none();
+        }
+        let esc = chord.key == "Esc";
+        // shortcut editor: capture the next key for the selected slot
+        if let Some(ed) = &mut self.shortcut_editor {
+            if let Some((cmd, slot)) = ed.capture {
+                if esc {
+                    ed.capture = None;
+                    ed.notice.clear();
+                } else {
+                    let label = chord.to_string();
+                    let taken = self.keymap.assign(cmd, slot, chord);
+                    self.keymap.save();
+                    let ed = self.shortcut_editor.as_mut().unwrap();
+                    ed.capture = None;
+                    ed.notice = match taken {
+                        Some(t) => format!("{label} moved from \"{}\" to \"{}\"", crate::shortcuts::info(t).label, crate::shortcuts::info(cmd).label),
+                        None => format!("{label} → {}", crate::shortcuts::info(cmd).label),
+                    };
                 }
+                return Task::none();
             }
-            _ => {}
+            if esc {
+                self.shortcut_editor = None;
+                self.settings = None;
+            }
+            return Task::none();
+        }
+        if self.settings.is_some() {
+            if esc {
+                self.settings = None;
+            }
+            return Task::none();
+        }
+        // Esc closes the About box before acting as a shortcut
+        if esc && self.about {
+            self.about = false;
+            return Task::none();
+        }
+        // typing keyboard: plain letters play notes first
+        if self.typing_keyboard && chord.is_plain_char() && !chord.shift {
+            if let Some(n) = typing_note(&chord.key) {
+                if !repeat && !self.held_keys.contains(&n) {
+                    self.held_keys.push(n);
+                    self.live_note(n, true, 100);
+                }
+                return Task::none();
+            }
+        }
+        if let Some(cmd) = self.keymap.lookup(&chord) {
+            // holding a transport key must not retrigger it
+            if repeat
+                && !matches!(
+                    cmd,
+                    Cmd::CursorBeatBack | Cmd::CursorBeatForward | Cmd::CursorBarBack | Cmd::CursorBarForward | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::Undo | Cmd::Redo
+                )
+            {
+                return Task::none();
+            }
+            let msg = self.command_message(cmd);
+            return self.handle(msg);
         }
         Task::none()
     }
