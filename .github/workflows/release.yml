@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag like v0.1.0 (or run manually with a tag name) to build Linux
-# (AppImage + tar.gz), Windows (zip) and macOS (Apple Silicon + Intel .app zips)
+# (AppImage + tar.gz), Windows (zip) and macOS (Apple Silicon .app zip)
 # and publish them as a GitHub Release.
 
 on:
@@ -76,10 +76,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             arch: arm64
-          - os: macos-15-intel
-            arch: x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -124,7 +122,6 @@ jobs:
             | Linux (plain binary) | `wavesmith-*-linux-x86_64.tar.gz` |
             | Windows 10/11 | `wavesmith-*-windows-x86_64.zip` |
             | macOS Apple Silicon | `Wavesmith-*-macos-arm64.zip` |
-            | macOS Intel | `Wavesmith-*-macos-x86_64.zip` |
 
             The macOS apps are not notarized: the first time, right-click **Wavesmith.app → Open**
             (or run `xattr -dr com.apple.quarantine Wavesmith.app`). Windows SmartScreen may ask

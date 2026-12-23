@@ -53,9 +53,11 @@ cargo build --release --no-default-features
   icon and microphone permission text; ad-hoc signed, not notarized.
 * **GitHub Release**: push a tag such as `v1.72-beta`; `.github/workflows/release.yml` builds
   Linux (AppImage + tar.gz, on Ubuntu 22.04 for wide glibc compatibility), Windows (zip) and
-  macOS (Apple Silicon + Intel) natively and publishes them with SHA-256 checksums. Tags
+  macOS (Apple Silicon) natively and publishes them with SHA-256 checksums. Tags
   containing `beta`/`alpha` are marked as pre-releases. The version shown in file names comes
-  from `Version` in `assets/about.ini`.
+  from `Version` in `assets/about.ini`. Intel Macs no longer get prebuilt releases
+  (Homebrew stopped publishing prebuilt Intel macOS packages in August 2026); they can still
+  build from source.
 
 ## Plug-ins
 
