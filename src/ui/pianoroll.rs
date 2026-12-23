@@ -1,9 +1,9 @@
-//! Piano roll editor for MIDI clips.
+//! Piano roll editor for MIDI clips (FL Studio-style: keyboard on the left,
+//! velocity lane at the bottom).
 
-use iced::mouse::{self, Button, Cursor, ScrollDelta};
-use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Stroke, Text};
-use iced::{Color, Pixels, Point, Rectangle, Renderer, Size, Theme, keyboard};
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
+use super::View;
 use super::style::*;
 use super::timeline::grid_step;
 use crate::app::{App, Message, Tool};
@@ -13,22 +13,12 @@ const KEYS_W: f32 = 58.0;
 const HEAD_H: f32 = 20.0;
 const VEL_H: f32 = 64.0;
 
-pub struct PianoRoll<'a> {
-    pub app: &'a App,
-}
-
 #[derive(Clone, Copy)]
-enum PrDrag {
+pub enum PrDrag {
     Move { index: usize, grab: f64, pitch: u8, start: f64, len: f64, moved: bool },
     Resize { index: usize, pitch: u8, start: f64, len: f64 },
     Key(u8),
     Velocity,
-}
-
-#[derive(Default)]
-pub struct PrState {
-    drag: Option<PrDrag>,
-    mods: keyboard::Modifiers,
 }
 
 fn is_black(p: u8) -> bool {
@@ -37,34 +27,42 @@ fn is_black(p: u8) -> bool {
 
 const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-impl PianoRoll<'_> {
-    fn clip(&self) -> Option<(&MidiClip, [u8; 3])> {
-        let (t, c) = self.app.selected_clip()?;
-        match &c.content {
-            ClipContent::Midi(m) => Some((m, t.color)),
-            _ => None,
-        }
+/// Coordinate mapping for one frame.
+#[derive(Clone, Copy)]
+struct Geo {
+    r: Rect,
+    scroll: f64,
+    ppb: f32,
+    kh: f32,
+    top_key: f32,
+}
+
+impl Geo {
+    fn new(app: &App, r: Rect) -> Self {
+        Self { r, scroll: app.pr.scroll_beats, ppb: app.pr.px_per_beat, kh: app.pr.key_height, top_key: app.pr.top_key }
+    }
+    fn vel_top(&self) -> f32 {
+        self.r.bottom() - VEL_H
     }
     fn beat_at(&self, x: f32) -> f64 {
-        self.app.pr.scroll_beats + (x - KEYS_W) as f64 / self.app.pr.px_per_beat as f64
+        self.scroll + (x - self.r.left() - KEYS_W) as f64 / self.ppb as f64
     }
     fn x_of(&self, b: f64) -> f32 {
-        KEYS_W + ((b - self.app.pr.scroll_beats) * self.app.pr.px_per_beat as f64) as f32
+        self.r.left() + KEYS_W + ((b - self.scroll) * self.ppb as f64) as f32
     }
     fn pitch_at(&self, y: f32) -> u8 {
-        let p = self.app.pr.top_key - ((y - HEAD_H) / self.app.pr.key_height).floor();
+        let p = self.top_key - ((y - self.r.top() - HEAD_H) / self.kh).floor();
         p.clamp(0.0, 127.0) as u8
     }
     fn y_of(&self, pitch: u8) -> f32 {
-        HEAD_H + (self.app.pr.top_key - pitch as f32) * self.app.pr.key_height
+        self.r.top() + HEAD_H + (self.top_key - pitch as f32) * self.kh
     }
-    fn hit(&self, m: &MidiClip, p: Point) -> Option<(usize, bool)> {
+    fn hit(&self, m: &MidiClip, p: Pos2) -> Option<(usize, bool)> {
         let beat = self.beat_at(p.x);
         let pitch = self.pitch_at(p.y);
         m.notes.iter().enumerate().rev().find_map(|(i, n)| {
             if n.pitch == pitch && beat >= n.start && beat <= n.start + n.length {
-                let x1 = self.x_of(n.start + n.length);
-                Some((i, x1 - p.x < 6.0))
+                Some((i, self.x_of(n.start + n.length) - p.x < 6.0))
             } else {
                 None
             }
@@ -72,319 +70,276 @@ impl PianoRoll<'_> {
     }
 }
 
-impl canvas::Program<Message> for PianoRoll<'_> {
-    type State = PrState;
-
-    fn update(&self, state: &mut PrState, event: &Event, bounds: Rectangle, cursor: Cursor) -> Option<Action<Message>> {
-        let app = self.app;
-        let bpb = app.project.beats_per_bar();
-        let vel_top = bounds.height - VEL_H;
-        if let Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = event {
-            state.mods = *m;
-            return None;
-        }
-        let (m, _) = self.clip()?;
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
-                if p.y < HEAD_H {
-                    return None;
-                }
-                if p.x < KEYS_W && p.y < vel_top {
-                    let k = self.pitch_at(p.y);
-                    state.drag = Some(PrDrag::Key(k));
-                    return Some(Action::publish(Message::NotePreview(k, true)).and_capture());
-                }
-                if p.y >= vel_top {
-                    state.drag = Some(PrDrag::Velocity);
-                    return self.velocity_at(m, p, bounds).map(|a| a.and_capture());
-                }
-                match self.hit(m, p) {
-                    Some((i, _)) if app.tool == Tool::Erase => {
-                        return Some(Action::publish(Message::NoteDelete(i)).and_capture());
-                    }
-                    Some((i, edge)) => {
-                        let n = m.notes[i];
-                        state.drag = Some(if edge {
-                            PrDrag::Resize { index: i, pitch: n.pitch, start: n.start, len: n.length }
-                        } else {
-                            PrDrag::Move { index: i, grab: self.beat_at(p.x) - n.start, pitch: n.pitch, start: n.start, len: n.length, moved: false }
-                        });
-                        return Some(Action::request_redraw().and_capture());
-                    }
-                    None => {
-                        if app.tool == Tool::Erase {
-                            return None;
-                        }
-                        let beat = self.beat_at(p.x);
-                        let start = if state.mods.shift() { beat } else { app.snap.floor(beat, bpb) };
-                        let len = app.pr.note_len.max(app.snap.step(bpb).unwrap_or(0.25).min(1.0));
-                        return Some(Action::publish(Message::NoteAdd(self.pitch_at(p.y), start.max(0.0), len)).and_capture());
-                    }
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(Button::Right)) => {
-                let p = cursor.position_in(bounds)?;
-                if let Some((i, _)) = self.hit(m, p) {
-                    return Some(Action::publish(Message::NoteDelete(i)).and_capture());
-                }
-            }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let p = cursor.position_from(bounds.position())?;
-                let free = state.mods.shift();
-                let snap = |b: f64| if free { b } else { app.snap.apply(b, bpb) };
-                match state.drag.as_mut()? {
-                    PrDrag::Move { grab, pitch, start, moved, .. } => {
-                        *start = snap(self.beat_at(p.x) - *grab).max(0.0);
-                        *pitch = self.pitch_at(p.y.clamp(HEAD_H, vel_top - 1.0));
-                        *moved = true;
-                        return Some(Action::request_redraw());
-                    }
-                    PrDrag::Resize { start, len, .. } => {
-                        let end = snap(self.beat_at(p.x));
-                        *len = (end - *start).max(1.0 / 32.0);
-                        return Some(Action::request_redraw());
-                    }
-                    PrDrag::Velocity => return self.velocity_at(m, p, bounds),
-                    PrDrag::Key(k) => {
-                        if p.x < KEYS_W && p.y > HEAD_H && p.y < vel_top {
-                            let nk = self.pitch_at(p.y);
-                            if nk != *k {
-                                let old = *k;
-                                *k = nk;
-                                return Some(Action::publish(Message::NotePreview(old, false)));
-                            }
-                        }
-                    }
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(Button::Left)) => {
-                match state.drag.take()? {
-                    PrDrag::Move { index, pitch, start, len, moved, .. } => {
-                        if moved {
-                            return Some(Action::publish(Message::NoteEdit(index, pitch, start, len)));
-                        }
-                    }
-                    PrDrag::Resize { index, pitch, start, len } => {
-                        return Some(Action::publish(Message::NoteEdit(index, pitch, start, len)));
-                    }
-                    PrDrag::Key(k) => return Some(Action::publish(Message::NotePreview(k, false))),
-                    PrDrag::Velocity => {}
-                }
-            }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                cursor.position_in(bounds)?;
-                let (dx, dy) = match delta {
-                    ScrollDelta::Lines { x, y } => (*x, *y),
-                    ScrollDelta::Pixels { x, y } => (x / 30.0, y / 30.0),
-                };
-                if state.mods.command() {
-                    return Some(Action::publish(Message::PrZoom(if dy > 0.0 { 1.2 } else { 1.0 / 1.2 })).and_capture());
-                }
-                if state.mods.shift() || dx.abs() > dy.abs() {
-                    let d = if dx.abs() > dy.abs() { dx } else { dy };
-                    return Some(
-                        Action::publish(Message::PrScroll(-(d as f64) * 40.0 / app.pr.px_per_beat as f64, 0.0)).and_capture(),
-                    );
-                }
-                return Some(Action::publish(Message::PrScroll(0.0, (dy * 3.0).round())).and_capture());
-            }
-            _ => {}
-        }
-        None
+fn selected_midi(app: &App) -> Option<(&MidiClip, [u8; 3])> {
+    let (t, c) = app.selected_clip()?;
+    match &c.content {
+        ClipContent::Midi(m) => Some((m, t.color)),
+        _ => None,
     }
+}
 
-    fn draw(&self, state: &PrState, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: Cursor) -> Vec<Geometry> {
+impl View<'_> {
+    pub fn piano_roll_canvas(&mut self, ui: &mut Ui) {
         let app = self.app;
-        let pr = &app.pr;
-        let bpb = app.project.beats_per_bar();
-        let vel_top = bounds.height - VEL_H;
-        let Some((m, tcolor)) = self.clip() else {
-            let mut f = Frame::new(renderer, bounds.size());
-            f.fill_rectangle(Point::ORIGIN, bounds.size(), BG);
-            f.fill_text(Text {
-                content: "Select a MIDI clip (or double-click an instrument track lane to create one) to edit notes here.".into(),
-                position: Point::new(20.0, 20.0),
-                color: DIM,
-                size: Pixels(14.0),
-                ..Text::default()
-            });
-            return vec![f.into_geometry()];
+        let size = ui.available_size();
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let p = ui.painter_at(rect);
+        let Some((m, tcolor)) = selected_midi(app) else {
+            p.rect_filled(rect, 0, BG);
+            p.text(
+                rect.min + vec2(20.0, 20.0),
+                Align2::LEFT_TOP,
+                "Select a MIDI clip (or click an instrument lane with the Draw tool) to edit notes here.",
+                prop(14.0),
+                DIM,
+            );
+            return;
         };
+        let g = Geo::new(app, rect);
+        let vel_top = g.vel_top();
+        let bpb = app.project.beats_per_bar();
         let color = rgb(tcolor);
-        let geo = app.caches.piano.draw(renderer, bounds.size(), |f| {
-            f.fill_rectangle(Point::ORIGIN, bounds.size(), BG);
-            // rows
-            let rows = ((vel_top - HEAD_H) / pr.key_height).ceil() as i32 + 1;
-            for r in 0..rows {
-                let pitch = pr.top_key as i32 - r;
-                if !(0..=127).contains(&pitch) {
-                    continue;
-                }
-                let y = HEAD_H + r as f32 * pr.key_height;
-                let c = if is_black(pitch as u8) { Color::from_rgb8(0x1a, 0x1b, 0x1e) } else { Color::from_rgb8(0x22, 0x23, 0x26) };
-                f.fill_rectangle(Point::new(KEYS_W, y), Size::new(bounds.width, pr.key_height), c);
-                if pitch % 12 == 0 {
-                    f.fill_rectangle(Point::new(KEYS_W, y + pr.key_height - 1.0), Size::new(bounds.width, 1.0), GRID_BAR);
-                }
-            }
-            // pattern area beyond length darkened
-            let pend = self.x_of(m.pattern_len);
-            if pend < bounds.width {
-                f.fill_rectangle(Point::new(pend.max(KEYS_W), HEAD_H), Size::new(bounds.width - pend.max(KEYS_W), vel_top - HEAD_H), with_alpha(Color::BLACK, 0.35));
-            }
-            // grid
-            let step = grid_step(pr.px_per_beat, bpb, 14.0);
-            let mut b = (pr.scroll_beats / step).floor() * step;
-            let end = pr.scroll_beats + (bounds.width - KEYS_W) as f64 / pr.px_per_beat as f64;
-            while b <= end {
-                let x = self.x_of(b);
-                if x >= KEYS_W {
-                    let is_bar = (b / bpb - (b / bpb).round()).abs() < 1e-6;
-                    let is_beat = (b - b.round()).abs() < 1e-6;
-                    let c = if is_bar { DIM } else if is_beat { GRID_BAR } else { GRID };
-                    f.fill_rectangle(Point::new(x, HEAD_H), Size::new(1.0, vel_top - HEAD_H), c);
-                    f.fill_rectangle(Point::new(x, vel_top), Size::new(1.0, VEL_H), GRID);
-                    if is_bar {
-                        f.fill_text(Text {
-                            content: format!("{}", (b / bpb).round() as i64 + 1),
-                            position: Point::new(x + 3.0, 3.0),
-                            color: TEXT,
-                            size: Pixels(11.0),
-                            ..Text::default()
-                        });
-                    }
-                }
-                b += step;
-            }
-            f.fill_rectangle(Point::new(0.0, HEAD_H - 1.0), Size::new(bounds.width, 1.0), BORDER);
-            // notes
-            for (i, n) in m.notes.iter().enumerate() {
-                if let Some(PrDrag::Move { index, moved: true, .. } | PrDrag::Resize { index, .. }) = state.drag {
-                    if index == i {
-                        continue;
-                    }
-                }
-                draw_note(f, self, n, color, vel_top);
-            }
-            // keyboard
-            {
-                for r in 0..rows {
-                    let pitch = pr.top_key as i32 - r;
-                    if !(0..=127).contains(&pitch) {
-                        continue;
-                    }
-                    let y = HEAD_H + r as f32 * pr.key_height;
-                    let black = is_black(pitch as u8);
-                    f.fill_rectangle(Point::new(0.0, y), Size::new(KEYS_W, pr.key_height), if black { Color::from_rgb8(0x1a, 0x1b, 0x1e) } else { Color::from_rgb8(0xee, 0xef, 0xf1) });
-                    f.fill_rectangle(Point::new(0.0, y + pr.key_height - 1.0), Size::new(KEYS_W, 1.0), Color::from_rgb8(0x88, 0x88, 0x88));
-                    if pitch % 12 == 0 || pr.key_height >= 14.0 {
-                        f.fill_text(Text {
-                            content: format!("{}{}", NAMES[(pitch % 12) as usize], pitch / 12 - 1),
-                            position: Point::new(KEYS_W - 30.0, y + (pr.key_height - 10.0) / 2.0 - 1.0),
-                            color: if black { Color::from_rgb8(0xbb, 0xbb, 0xbb) } else { Color::from_rgb8(0x30, 0x30, 0x30) },
-                            size: Pixels(9.5),
-                            ..Text::default()
-                        });
-                    }
-                }
-            }
-            // velocity lane
-            f.fill_rectangle(Point::new(0.0, vel_top), Size::new(bounds.width, 1.0), BORDER);
-            f.fill_rectangle(Point::new(0.0, vel_top + 1.0), Size::new(KEYS_W, VEL_H), PANEL);
-            f.fill_text(Text { content: "Velocity".into(), position: Point::new(4.0, vel_top + 6.0), color: DIM, size: Pixels(10.0), ..Text::default() });
+        self.piano_roll_input(ui, &resp, g, m);
 
-        });
-        let mut over = Frame::new(renderer, bounds.size());
-        match state.drag {
+        // ---- painting
+        p.rect_filled(rect, 0, BG);
+        let rows = ((vel_top - rect.top() - HEAD_H) / g.kh).ceil() as i32 + 1;
+        for r in 0..rows {
+            let pitch = g.top_key as i32 - r;
+            if !(0..=127).contains(&pitch) {
+                continue;
+            }
+            let y = rect.top() + HEAD_H + r as f32 * g.kh;
+            let c = if is_black(pitch as u8) { hex(0x1a1c1f) } else { hex(0x222529) };
+            p.rect_filled(Rect::from_min_size(pos2(rect.left() + KEYS_W, y), vec2(rect.width(), g.kh)), 0, c);
+            if pitch % 12 == 0 {
+                p.hline((rect.left() + KEYS_W)..=rect.right(), y + g.kh - 0.5, Stroke::new(1.0, GRID_BAR));
+            }
+        }
+        let pend = g.x_of(m.pattern_len);
+        if pend < rect.right() {
+            let x = pend.max(rect.left() + KEYS_W);
+            p.rect_filled(Rect::from_min_max(pos2(x, rect.top() + HEAD_H), pos2(rect.right(), vel_top)), 0, with_alpha(Color32::BLACK, 0.35));
+        }
+        let step = grid_step(g.ppb, bpb, 14.0);
+        let mut b = (g.scroll / step).floor() * step;
+        let end = g.scroll + (rect.width() - KEYS_W) as f64 / g.ppb as f64;
+        while b <= end {
+            let x = g.x_of(b);
+            if x >= rect.left() + KEYS_W {
+                let is_bar = (b / bpb - (b / bpb).round()).abs() < 1e-6;
+                let is_beat = (b - b.round()).abs() < 1e-6;
+                let c = if is_bar { DIM } else if is_beat { GRID_BAR } else { GRID };
+                p.vline(x, (rect.top() + HEAD_H)..=vel_top, Stroke::new(1.0, c));
+                p.vline(x, vel_top..=rect.bottom(), Stroke::new(1.0, GRID));
+                if is_bar {
+                    p.text(pos2(x + 3.0, rect.top() + 3.0), Align2::LEFT_TOP, format!("{}", (b / bpb).round() as i64 + 1), prop(11.0), TEXT);
+                }
+            }
+            b += step;
+        }
+        p.hline(rect.x_range(), rect.top() + HEAD_H - 0.5, Stroke::new(1.0, BORDER));
+        let dragged_index = match self.st.pr_drag {
+            Some(PrDrag::Move { index, moved: true, .. } | PrDrag::Resize { index, .. }) => Some(index),
+            _ => None,
+        };
+        let notes_painter = p.with_clip_rect(Rect::from_min_max(pos2(rect.left() + KEYS_W, rect.top() + HEAD_H), rect.max));
+        for (i, n) in m.notes.iter().enumerate() {
+            if dragged_index != Some(i) {
+                draw_note(&notes_painter, g, n, color);
+            }
+        }
+        match self.st.pr_drag {
             Some(PrDrag::Move { pitch, start, len, moved: true, index, .. }) | Some(PrDrag::Resize { pitch, start, len, index }) => {
                 let vel = m.notes.get(index).map(|n| n.velocity).unwrap_or(100);
-                draw_note(&mut over, self, &Note { pitch, start, length: len, velocity: vel }, lighten(color, 0.2), vel_top);
-            }
-            Some(PrDrag::Key(k)) => {
-                let y = self.y_of(k);
-                over.fill_rectangle(Point::new(0.0, y), Size::new(KEYS_W, app.pr.key_height), with_alpha(ACCENT, 0.7));
+                draw_note(&notes_painter, g, &Note { pitch, start, length: len, velocity: vel }, lighten(color, 0.2));
             }
             _ => {}
         }
+        // keyboard
+        let keys = p.with_clip_rect(Rect::from_min_max(pos2(rect.left(), rect.top() + HEAD_H), pos2(rect.left() + KEYS_W, vel_top)));
+        for r in 0..rows {
+            let pitch = g.top_key as i32 - r;
+            if !(0..=127).contains(&pitch) {
+                continue;
+            }
+            let y = rect.top() + HEAD_H + r as f32 * g.kh;
+            let black = is_black(pitch as u8);
+            let held = matches!(self.st.pr_drag, Some(PrDrag::Key(k)) if k as i32 == pitch);
+            let fill = if held { ACCENT3 } else if black { hex(0x1a1b1e) } else { hex(0xeeeff1) };
+            keys.rect_filled(Rect::from_min_size(pos2(rect.left(), y), vec2(KEYS_W, g.kh)), 0, fill);
+            keys.hline(rect.left()..=rect.left() + KEYS_W, y + g.kh - 0.5, Stroke::new(1.0, hex(0x888888)));
+            if pitch % 12 == 0 || g.kh >= 14.0 {
+                keys.text(
+                    pos2(rect.left() + KEYS_W - 4.0, y + g.kh / 2.0),
+                    Align2::RIGHT_CENTER,
+                    format!("{}{}", NAMES[(pitch % 12) as usize], pitch / 12 - 1),
+                    prop(9.5),
+                    if black { hex(0xbbbbbb) } else { hex(0x303030) },
+                );
+            }
+        }
+        // velocity lane
+        p.hline(rect.x_range(), vel_top, Stroke::new(1.0, BORDER));
+        p.rect_filled(Rect::from_min_max(pos2(rect.left(), vel_top + 1.0), pos2(rect.left() + KEYS_W, rect.bottom())), 0, PANEL);
+        p.text(pos2(rect.left() + 4.0, vel_top + 6.0), Align2::LEFT_TOP, "Velocity", prop(10.0), DIM);
         // playhead within the clip
         if let Some((_, c)) = app.selected_clip() {
             let rel = app.playhead_beats() - c.start;
             if rel >= 0.0 && rel <= c.length {
-                let rel = rel % m.pattern_len.max(0.0625);
-                let x = self.x_of(rel);
-                if x >= KEYS_W {
-                    over.fill_rectangle(Point::new(x, HEAD_H), Size::new(1.5, vel_top - HEAD_H), ACCENT3);
+                let x = g.x_of(rel % m.pattern_len.max(0.0625));
+                if x >= rect.left() + KEYS_W {
+                    p.vline(x, (rect.top() + HEAD_H)..=vel_top, Stroke::new(1.5, ACCENT3));
                 }
             }
         }
-        vec![geo, over.into_geometry()]
     }
 
-    fn mouse_interaction(&self, state: &PrState, bounds: Rectangle, cursor: Cursor) -> mouse::Interaction {
-        match state.drag {
-            Some(PrDrag::Move { .. }) => return mouse::Interaction::Grabbing,
-            Some(PrDrag::Resize { .. }) => return mouse::Interaction::ResizingHorizontally,
-            _ => {}
+    fn piano_roll_input(&mut self, ui: &Ui, resp: &egui::Response, g: Geo, m: &MidiClip) {
+        let app = self.app;
+        let bpb = app.project.beats_per_bar();
+        let vel_top = g.vel_top();
+        let rect = g.r;
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let shift = ui.input(|i| i.modifiers.shift);
+        let (pressed, secondary, down, released) =
+            ui.input(|i| (i.pointer.primary_pressed(), i.pointer.secondary_pressed(), i.pointer.primary_down(), i.pointer.primary_released()));
+        if pressed && resp.hovered() {
+            if let Some(p) = pointer.filter(|p| p.y >= rect.top() + HEAD_H) {
+                if p.x < rect.left() + KEYS_W && p.y < vel_top {
+                    let k = g.pitch_at(p.y);
+                    self.st.pr_drag = Some(PrDrag::Key(k));
+                    self.send(Message::NotePreview(k, true));
+                } else if p.y >= vel_top {
+                    self.st.pr_drag = Some(PrDrag::Velocity);
+                    self.velocity_at(m, p, g);
+                } else {
+                    match g.hit(m, p) {
+                        Some((i, _)) if app.tool == Tool::Erase => self.send(Message::NoteDelete(i)),
+                        Some((i, edge)) => {
+                            let n = m.notes[i];
+                            self.st.pr_drag = Some(if edge {
+                                PrDrag::Resize { index: i, pitch: n.pitch, start: n.start, len: n.length }
+                            } else {
+                                PrDrag::Move { index: i, grab: g.beat_at(p.x) - n.start, pitch: n.pitch, start: n.start, len: n.length, moved: false }
+                            });
+                        }
+                        None if app.tool != Tool::Erase => {
+                            let beat = g.beat_at(p.x);
+                            let start = if shift { beat } else { app.snap.floor(beat, bpb) };
+                            let len = app.pr.note_len.max(app.snap.step(bpb).unwrap_or(0.25).min(1.0));
+                            self.send(Message::NoteAdd(g.pitch_at(p.y), start.max(0.0), len));
+                        }
+                        None => {}
+                    }
+                }
+            }
+        } else if secondary && resp.hovered() {
+            if let Some((i, _)) = pointer.and_then(|p| g.hit(m, p)) {
+                self.send(Message::NoteDelete(i));
+            }
         }
-        let Some(p) = cursor.position_in(bounds) else { return mouse::Interaction::default() };
-        let Some((m, _)) = self.clip() else { return mouse::Interaction::default() };
-        if p.x < KEYS_W {
-            return mouse::Interaction::Pointer;
+        if down {
+            if let Some(p) = pointer {
+                let snap = |b: f64| if shift { b } else { app.snap.apply(b, bpb) };
+                match self.st.pr_drag {
+                    Some(PrDrag::Move { index, grab, len, .. }) => {
+                        let start = snap(g.beat_at(p.x) - grab).max(0.0);
+                        let pitch = g.pitch_at(p.y.clamp(rect.top() + HEAD_H, vel_top - 1.0));
+                        self.st.pr_drag = Some(PrDrag::Move { index, grab, pitch, start, len, moved: true });
+                    }
+                    Some(PrDrag::Resize { index, pitch, start, .. }) => {
+                        let len = (snap(g.beat_at(p.x)) - start).max(1.0 / 32.0);
+                        self.st.pr_drag = Some(PrDrag::Resize { index, pitch, start, len });
+                    }
+                    Some(PrDrag::Velocity) => self.velocity_at(m, p, g),
+                    Some(PrDrag::Key(k)) => {
+                        if p.x < rect.left() + KEYS_W && p.y > rect.top() + HEAD_H && p.y < vel_top {
+                            let nk = g.pitch_at(p.y);
+                            if nk != k {
+                                self.st.pr_drag = Some(PrDrag::Key(nk));
+                                self.send(Message::NotePreview(k, false));
+                                self.send(Message::NotePreview(nk, true));
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
         }
-        match self.hit(m, p) {
-            Some((_, true)) => mouse::Interaction::ResizingHorizontally,
-            Some(_) => mouse::Interaction::Grab,
-            None => mouse::Interaction::Crosshair,
+        if released {
+            match self.st.pr_drag.take() {
+                Some(PrDrag::Move { index, pitch, start, len, moved: true, .. }) | Some(PrDrag::Resize { index, pitch, start, len }) => {
+                    self.send(Message::NoteEdit(index, pitch, start, len));
+                }
+                Some(PrDrag::Key(k)) => self.send(Message::NotePreview(k, false)),
+                _ => {}
+            }
+        }
+        if resp.hovered() {
+            let (zoom, delta) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            if (zoom - 1.0).abs() > 1e-4 {
+                self.send(Message::PrZoom(zoom));
+            } else if delta.x.abs() > 0.1 {
+                self.send(Message::PrScroll(-(delta.x as f64) / g.ppb as f64, 0.0));
+            } else if delta.y.abs() > 0.1 {
+                self.send(Message::PrScroll(0.0, delta.y / g.kh));
+            }
+            let icon = match (self.st.pr_drag, pointer) {
+                (Some(PrDrag::Move { .. }), _) => CursorIcon::Grabbing,
+                (Some(PrDrag::Resize { .. }), _) => CursorIcon::ResizeHorizontal,
+                (None, Some(p)) if p.x < rect.left() + KEYS_W => CursorIcon::PointingHand,
+                (None, Some(p)) => match g.hit(m, p) {
+                    Some((_, true)) => CursorIcon::ResizeHorizontal,
+                    Some(_) => CursorIcon::Grab,
+                    None => CursorIcon::Crosshair,
+                },
+                _ => CursorIcon::Default,
+            };
+            ui.ctx().set_cursor_icon(icon);
         }
     }
-}
 
-impl PianoRoll<'_> {
-    fn velocity_at(&self, m: &MidiClip, p: Point, bounds: Rectangle) -> Option<Action<Message>> {
-        let vel_top = bounds.height - VEL_H;
-        let beat = self.beat_at(p.x);
-        let i = m
+    fn velocity_at(&mut self, m: &MidiClip, p: Pos2, g: Geo) {
+        let beat = g.beat_at(p.x);
+        let Some(i) = m
             .notes
             .iter()
             .enumerate()
             .filter(|(_, n)| beat >= n.start - 0.05 && beat <= n.start + n.length.max(0.1))
             .min_by(|a, b| (a.1.start - beat).abs().total_cmp(&(b.1.start - beat).abs()))
-            .map(|(i, _)| i)?;
-        let v = (1.0 - (p.y - vel_top) / VEL_H).clamp(0.0, 1.0) * 127.0;
-        Some(Action::publish(Message::NoteVelocity(i, v.round().max(1.0) as u8)))
+            .map(|(i, _)| i)
+        else {
+            return;
+        };
+        let v = (1.0 - (p.y - g.vel_top()) / VEL_H).clamp(0.0, 1.0) * 127.0;
+        let v = v.round().max(1.0) as u8;
+        if m.notes[i].velocity != v {
+            self.send(Message::NoteVelocity(i, v));
+        }
     }
 }
 
-fn draw_note(f: &mut Frame, pr: &PianoRoll, n: &Note, color: Color, vel_top: f32) {
-    let kh = pr.app.pr.key_height;
-    let x = pr.x_of(n.start);
-    let w = ((n.length * pr.app.pr.px_per_beat as f64) as f32).max(3.0);
-    let y = pr.y_of(n.pitch);
-    if y + kh < HEAD_H || y > vel_top || x + w < KEYS_W {
+fn draw_note(p: &egui::Painter, g: Geo, n: &Note, color: Color32) {
+    let x = g.x_of(n.start);
+    let w = ((n.length * g.ppb as f64) as f32).max(3.0);
+    let y = g.y_of(n.pitch);
+    let vel_top = g.vel_top();
+    if y + g.kh < g.r.top() + HEAD_H || y > vel_top {
         return;
     }
     let v = n.velocity as f32 / 127.0;
-    let c = Color { r: color.r * (0.5 + 0.5 * v), g: color.g * (0.5 + 0.5 * v), b: color.b * (0.5 + 0.5 * v), a: 1.0 };
-    let x0 = x.max(KEYS_W);
-    let w = w - (x0 - x);
-    if w <= 0.0 {
-        return;
-    }
-    f.fill_rectangle(Point::new(x0, y + 1.0), Size::new(w, kh - 2.0), lighten(c, 0.15));
-    f.stroke_rectangle(Point::new(x0, y + 1.0), Size::new(w, kh - 2.0), Stroke::default().with_color(darken(color, 0.6)).with_width(1.0));
-    if kh >= 11.0 && w > 22.0 {
-        f.fill_text(Text {
-            content: format!("{}{}", NAMES[(n.pitch % 12) as usize], n.pitch as i32 / 12 - 1),
-            position: Point::new(x0 + 2.0, y + (kh - 10.0) / 2.0),
-            color: Color::from_rgb8(0x10, 0x10, 0x10),
-            size: Pixels(9.0),
-            ..Text::default()
-        });
+    let c = mix(darken(color, 0.5), color, v);
+    let r = Rect::from_min_size(pos2(x, y + 1.0), vec2(w, g.kh - 2.0));
+    p.rect_filled(r, 2, lighten(c, 0.15));
+    p.rect_stroke(r, 2, Stroke::new(1.0, darken(color, 0.6)), StrokeKind::Inside);
+    if g.kh >= 11.0 && w > 22.0 {
+        p.text(pos2(x + 3.0, y + g.kh / 2.0), Align2::LEFT_CENTER, format!("{}{}", NAMES[(n.pitch % 12) as usize], n.pitch as i32 / 12 - 1), prop(9.0), hex(0x101010));
     }
     // velocity stem
-    let bottom = vel_top + VEL_H;
+    let bottom = g.r.bottom();
     let top = bottom - v * (VEL_H - 6.0);
-    f.fill_rectangle(Point::new(x0, top), Size::new(3.0, bottom - top), lighten(color, 0.3));
-    f.fill_rectangle(Point::new(x0, top), Size::new(8.0f32.min(w), 2.0), lighten(color, 0.3));
+    let stem = lighten(color, 0.3);
+    p.rect_filled(Rect::from_min_max(pos2(x, top), pos2(x + 3.0, bottom)), 0, stem);
+    p.rect_filled(Rect::from_min_size(pos2(x, top), vec2(8.0f32.min(w), 2.0)), 0, stem);
 }

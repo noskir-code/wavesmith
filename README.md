@@ -208,36 +208,65 @@ opens it in Wavesmith:
 
 ## Interface
 
-The layout follows Acid Pro 8: time display above the track list, marker/beat/time
-rulers, transport bar under the tracks, and a tabbed docking area (Explorer,
-Samples, Mixing Console, Plug-In Manager, Clip Editor, Piano Roll, Channel Rack, Export).
+The interface is built with [egui](https://github.com/emilk/egui). It mixes FL Studio's top
+bar and browser, Flowave's track settings and the panel arrangement of Premiere Pro,
+After Effects and Pinnacle Studio:
 
-**Workflow bar (easy mode)** — in the style of Pinnacle Studio, big step tabs under the
-menu guide you through a song: **1. Import** (samples, import audio / MIDI, record),
-**2. Compose** (instruments, piano roll, step sequencer), **3. Edit** (split, duplicate,
-delete, undo), **4. Mix** (mixing console, master FX) and **5. Export** (save and
-render with a big *Render Song* button and format choice). Each step opens the right
-docked window and shows large labelled buttons for its common actions. Hide it with
-the ✕ at its right or *Options ▸ Hide Workflow Bar*.
+```
+┌ Menu bar ─────────── workspaces: ↓ Import · ♫ Compose · ✄ Edit · ≡ Mix · ↑ Export ┐
+├ Transport + LCDs (time · tempo · CPU / output) · tools · snap · panel buttons ────┤
+├ Action bar: big buttons for the current workspace (easy mode, can be hidden) ──────┤
+│ Browser       │ Editor: Mixer · Piano Roll · Channel Rack ·       │ Inspector      │
+│ Samples       │         Clip Editor · Export                      │ selected track │
+│ Files         ├───────────────────────────────────────────────────┤ instrument,    │
+│ Plug-ins      │ Tools │ track headers │ ruler + lanes     │ meters │ FX, clip,     │
+│               │ strip │               │ (timeline)        │ (dB)   │ master bus    │
+└ Status bar ──────────────────────────────────────────────────────────────────────┘
+```
 
-**Samples explorer** (*Samples* tab, Ctrl+B) — a sample library browser:
-*Favorites*, the *Factory Library* and your own sample folders (*+ Add Folder...*,
-scanned with all sub-folders). Search by name or folder, filter by category (Kicks,
-Snares & Claps, Hi-Hats, Cymbals, Toms, Percussion, Loops, Bass, Melodic, Vocals,
-FX — guessed from file and folder names), click to preview (auto-preview can be
-turned off), ☆ to star, *Add ▸* to insert at the cursor on the selected track or
-*+ Track* on a new audio track. Loops with a tempo in their name are stretched
-to the project tempo. The factory library (one-shots of every drum and percussion
-pad, drum / percussion / world loops, and melodic one-shots) is rendered from
-Wavesmith's own instruments the first time you open it, into
-`<config dir>/Samples/Factory` (*Re-render Library* rebuilds it).
+* **Workspaces** (top bar, like Premiere's header and Pinnacle's steps): **Import**
+  (wide sample browser, import audio / MIDI, record), **Compose** (piano roll, plug-in
+  browser, step sequencer), **Edit** (clip editor, split / duplicate / delete), **Mix**
+  (mixing console, master FX) and **Export** (render with a big *Render Song* button).
+  Each workspace remembers its own panel sizes; drag the panel edges to resize.
+* **Transport bar** (FL Studio-style): play / stop / record / loop / metronome, an LCD
+  with bars:beats:ticks and time, a tempo LCD (drag or type the BPM), time signature,
+  CPU and output level, the edit tools, snap, and buttons that show / hide the browser,
+  each editor and the inspector.
+* **Browser** (left): *Samples*, *Files* and *Plug-ins*. Drag a sample or audio file
+  onto a track lane to insert it there (below the last track makes a new track), or
+  double-click it to insert at the cursor. Right-click for more options.
+* **Editor** (top): FL-style mixer strips (insert slots with on/off LEDs, fader, meter,
+  pan knob), piano roll with velocity lane, channel rack step sequencer, Audacity-style
+  clip editor and the export page.
+* **Timeline** (bottom): a Premiere-style tools strip (draw, select, erase, razor),
+  track headers (name, instrument, FX, mute / solo / arm / monitor, volume, pan, meter),
+  beat and time ruler with the loop strip, clips with waveforms and notes, and the master
+  meters on the right. Ctrl+wheel zooms, Shift+wheel scrolls.
+* **Inspector** (right, like Flowave's track settings and After Effects' *Effect
+  Controls*): the selected track's volume, pan and switches, its instrument and preset,
+  its effect chain (bypass, reorder, remove, add), the selected clip's properties and the
+  master bus.
+
+**Samples** (*Samples* browser tab, Ctrl+B) — *Favorites*, the *Factory Library* and
+your own sample folders (*＋ ▸ Add Folder...*, scanned with all sub-folders). Search by
+name or folder, filter by category (Kicks, Snares & Claps, Hi-Hats, Cymbals, Toms,
+Percussion, Loops, Bass, Melodic, Vocals, FX — guessed from file and folder names), click
+to preview (auto-preview can be turned off with ▶), right-click to star or insert on a
+new track. Loops with a tempo in their name are stretched to the project tempo. The
+factory library (one-shots of every drum and percussion pad, drum / percussion / world
+loops, and melodic one-shots) is rendered from Wavesmith's own instruments the first
+time you open it, into `<config dir>/Samples/Factory` (*＋ ▸ Re-render Factory Library*
+rebuilds it).
+
 Instruments and effect chains open in **dedicated windows**:
 
-* **Inst** (track header) / instrument button (mixer) → *Instrument* window:
-  instrument knobs, replace instrument, native plug-in editor, playable keyboard.
-* **FX** (track header), *Chain...* (mixer) or *Master FX* (toolbar) → *Track FX*
-  window: Acid-style plug-in chain (Track In → plug-ins → Out), add, reorder,
-  bypass, remove, and knobs for the selected plug-in.
+* **Inst** (track header), the instrument button (mixer) or *Open ↗* (inspector) →
+  *Instrument* window: instrument knobs, presets, replace instrument, native plug-in
+  editor, channel options and a playable keyboard.
+* **FX** (track header), an insert slot (mixer), *Chain ↗* (inspector) or *Master FX* →
+  *Track FX* window: plug-in chain (Track In → plug-ins → Out), add, reorder, bypass,
+  remove, and knobs for the selected plug-in.
 
 ## Keyboard shortcuts
 

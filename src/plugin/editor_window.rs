@@ -1,6 +1,6 @@
 //! Native top-level windows used as parents for plug-in editors.
 //!
-//! Wavesmith's own window is managed by winit/iced; VST2/VST3 editors need a
+//! Wavesmith's own window is managed by winit/egui (eframe); VST2/VST3 editors need a
 //! raw native handle to embed into, so we create simple top-level windows
 //! with the platform API:
 //! * Linux/BSD: X11 window id (works under Wayland through XWayland),

@@ -53,10 +53,15 @@ impl App {
             sel_device: None,
             dock: Dock::Mixer,
             dock_visible: true,
+            browser_tab: Dock::Samples,
+            browser_visible: true,
+            inspector_visible: true,
+            workspace: Workflow::Mix,
             tool: Tool::Draw,
             snap: Snap::Beat,
             px_per_beat: 28.0,
             scroll_beats: 0.0,
+            timeline_w: std::cell::Cell::new(1200.0),
             pr: PianoRollView { px_per_beat: 60.0, scroll_beats: 0.0, key_height: 12.0, top_key: 84.0, note_len: 0.25 },
             wave_sel: None,
             playhead: 0,
@@ -70,7 +75,6 @@ impl App {
             project_path: None,
             dirty: false,
             status,
-            menu: None,
             bpm_text: "120.00".into(),
             browser: BrowserState { dir: home.clone(), entries: vec![] },
             samples: SamplesState::default(),
@@ -80,21 +84,20 @@ impl App {
             shortcut_editor: None,
             export_format: ExportFormat::Wav24,
             exporting: false,
-            caches: Caches::default(),
             clipboard: None,
             typing_keyboard: false,
             held_keys: vec![],
             preview_notes: vec![],
             output_device: user.output_device.clone(),
             input_device: user.input_device.clone(),
-            main_window: None,
             windows: HashMap::new(),
+            next_window: 1,
+            focus_window: None,
+            quit: false,
             presence,
             user,
             user_presets: crate::dsp::BUILTINS.iter().map(|b| (b.id.to_string(), crate::presets::load_user(b.id))).collect(),
             preset_name_text: String::new(),
-            popup: None,
-            menu_category: None,
             channel_tab: Default::default(),
         };
         app.refresh_browser();
@@ -336,7 +339,6 @@ impl App {
                 t.events = events;
             }
         });
-        self.caches.clear();
     }
 
     pub fn sync_all_content(&mut self) {
@@ -1122,7 +1124,7 @@ impl App {
     // ------------------------------------------------------------------
 
     /// Renders the whole song offline on a worker thread.
-    pub fn export_audio(&mut self, path: PathBuf) -> Option<iced::Task<Message>> {
+    pub fn export_audio(&mut self, path: PathBuf) -> Option<crate::task::Task> {
         let engine = self.engine.as_ref()?;
         let end_beats = self.project.end_beat();
         if end_beats <= 0.0 {
@@ -1136,8 +1138,7 @@ impl App {
         let fmt = self.export_format;
         self.exporting = true;
         self.status = format!("Exporting to {} ...", path.display());
-        let (tx, rx) = iced::futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
+        Some(crate::task::Task::spawn(move || {
             let result = (move || {
                     let saved = (graph.playing, graph.pos, graph.loop_on, graph.metronome);
                     graph.set_playing(false);
@@ -1161,9 +1162,8 @@ impl App {
                     audio::write_file(&path, fmt, sr, &l, &r)
                         .map(|_| format!("Exported {} ({:.1} s, peak {:.1} dBFS)", path.display(), total as f64 / sr as f64, crate::device::gain_to_db(peak)))
             })();
-            let _ = tx.send(result);
-        });
-        Some(iced::Task::perform(async move { rx.await.unwrap_or_else(|_| Err("export cancelled".into())) }, Message::ExportFinished))
+            Message::ExportFinished(result)
+        }))
     }
 
     pub fn export_midi(&mut self, path: &Path) {

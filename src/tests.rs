@@ -366,7 +366,9 @@ fn session_save_load_undo_and_render() {
     // offline render through the real graph
     if app2.engine.is_some() {
         let out = tmp("render.wav");
-        let _ = app2.export_audio(out.clone()).expect("export started");
+        let task = app2.export_audio(out.clone()).expect("export started");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        task.run(&tx, &|| {});
         let g = app2.engine.as_ref().unwrap().graph.clone();
         let t0 = std::time::Instant::now();
         while g.lock().is_none() {

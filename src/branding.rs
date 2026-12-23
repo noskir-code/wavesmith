@@ -13,13 +13,11 @@
 //! a document type in the app bundle's Info.plist on macOS.
 
 /// Application id (Wayland app_id / X11 WM_CLASS / desktop file name).
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub const APP_ID: &str = "wavesmith";
 
 const ICON_256_RGBA: &[u8] = include_bytes!("../assets/icon-256.rgba");
-/// Wordmark for dark backgrounds (menu bar, About).
-pub const WORDMARK_SVG: &[u8] = include_bytes!("../assets/wavesmith-logo-on-dark.svg");
-/// App icon (About dialog).
+/// Scalable app icon (installed into the Linux icon theme).
+#[cfg(target_os = "linux")]
 pub const ICON_SVG: &[u8] = include_bytes!("../assets/wavesmith-app-icon.svg");
 
 /// File extension of Wavesmith projects.
@@ -28,25 +26,18 @@ pub const PROJECT_EXT: &str = "wsp";
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub const PROJECT_MIME: &str = "application/x-wavesmith-project";
 
-pub fn window_icon() -> Option<iced::window::Icon> {
-    iced::window::icon::from_rgba(ICON_256_RGBA.to_vec(), 256, 256).ok()
+pub fn window_icon() -> egui::IconData {
+    egui::IconData { rgba: ICON_256_RGBA.to_vec(), width: 256, height: 256 }
 }
 
-/// Window settings with the Wavesmith icon and application id applied.
-pub fn window_settings(size: iced::Size, min_size: iced::Size) -> iced::window::Settings {
-    #[allow(unused_mut)]
-    let mut s = iced::window::Settings {
-        size,
-        min_size: Some(min_size),
-        icon: window_icon(),
-        exit_on_close_request: false,
-        ..Default::default()
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        s.platform_specific.application_id = APP_ID.to_string();
-    }
-    s
+/// Window (viewport) settings with the Wavesmith icon and application id applied.
+pub fn viewport(title: impl Into<String>, size: [f32; 2], min_size: [f32; 2]) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(size)
+        .with_min_inner_size(min_size)
+        .with_icon(std::sync::Arc::new(window_icon()))
+        .with_app_id(APP_ID)
 }
 
 /// Platform integration performed once at startup (before windows open).

@@ -11,7 +11,9 @@ crossbeam-channel = "0.5.17"
 discord-rich-presence = "1.2.0"
 flacenc = "0.5.1"
 hound = "3.5.1"
-iced = { version = "0.14.0", features = ["canvas", "tokio", "svg"] }
+eframe = "0.38.1"
+egui = "0.38.1"
+egui_extras = { version = "0.38.1", features = ["svg"] }
 libloading = "0.9"
 midir = "0.11.2"
 midly = "0.5.3"
