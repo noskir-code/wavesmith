@@ -1,0 +1,129 @@
+name: Release
+
+# Push a tag like v0.1.0 (or run manually with a tag name) to build Linux
+# (AppImage + tar.gz), Windows (zip) and macOS (Apple Silicon .app zip)
+# and publish them as a GitHub Release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86_64 (AppImage)
+    # oldest supported runner = widest glibc compatibility for the AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libclang-dev file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          VERSION="$(sed -n 's/^Version *= *//p' assets/about.ini | head -1)"
+          SLUG="$(printf '%s' "$VERSION" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9.]+/-/g; s/^-//; s/-$//')"
+          packaging/linux/build-appimage.sh target/release/wavesmith dist
+          mkdir -p "pkg/wavesmith-$SLUG-linux-x86_64"
+          cp target/release/wavesmith README.md "pkg/wavesmith-$SLUG-linux-x86_64/"
+          strip "pkg/wavesmith-$SLUG-linux-x86_64/wavesmith"
+          tar -C pkg -czf "dist/wavesmith-$SLUG-linux-x86_64.tar.gz" "wavesmith-$SLUG-linux-x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path assets/about.ini -Pattern '^Version\s*=\s*(.+)$').Matches[0].Groups[1].Value.Trim()
+          $version = ($version.ToLower() -replace '[^a-z0-9.]+', '-').Trim('-')
+          $dir = "pkg/wavesmith-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $dir, dist | Out-Null
+          Copy-Item target/release/wavesmith.exe, README.md $dir
+          Compress-Archive -Path $dir -DestinationPath "dist/wavesmith-$version-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: packaging/macos/build-app.sh target/release/wavesmith dist ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Wavesmith ${{ github.event.inputs.tag || github.ref_name }}
+          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, 'beta') || contains(github.event.inputs.tag || github.ref_name, 'alpha') }}
+          generate_release_notes: true
+          body: |
+            ## Downloads
+
+            | System | File |
+            |---|---|
+            | Linux (any distro) | `Wavesmith-*-x86_64.AppImage` — `chmod +x` it and run |
+            | Linux (plain binary) | `wavesmith-*-linux-x86_64.tar.gz` |
+            | Windows 10/11 | `wavesmith-*-windows-x86_64.zip` |
+            | macOS Apple Silicon | `Wavesmith-*-macos-arm64.zip` |
+
+            The macOS apps are not notarized: the first time, right-click **Wavesmith.app → Open**
+            (or run `xattr -dr com.apple.quarantine Wavesmith.app`). Windows SmartScreen may ask
+            for confirmation ("More info → Run anyway") because the executable is not code-signed.
+          files: dist/*

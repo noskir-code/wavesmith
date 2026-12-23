@@ -391,11 +391,11 @@ impl App {
         let mut list = column![].spacing(1);
         for (name, path, is_dir) in &self.browser.entries {
             let icon = if *is_dir {
-                "📁"
+                "▸"
             } else if crate::audio::is_midi_file(path) {
-                "🎹"
+                "♫"
             } else if path.extension().is_some_and(|e| e == "wsp") {
-                "💾"
+                "▣"
             } else {
                 "♪"
             };
@@ -422,6 +422,200 @@ impl App {
         .spacing(6)
         .padding(8)
         .into()
+    }
+
+    // ------------------------------------------------------------------ export (workflow step 5)
+
+    pub fn export_view(&self) -> El<'_> {
+        let end = self.project.end_beat();
+        let secs = self.project.beats_to_secs(end);
+        let bars = end / self.project.beats_per_bar();
+        let name = self.project_title();
+        let info = column![
+            text(name).size(20),
+            text(format!(
+                "{:.0}:{:02} long · {:.1} bars · {:.1} BPM · {}/{} · {} tracks",
+                (secs / 60.0).floor(),
+                (secs % 60.0) as u32,
+                bars,
+                self.project.bpm,
+                self.project.sig_num,
+                self.project.sig_den,
+                self.project.tracks.len()
+            ))
+            .size(13)
+            .color(DIM),
+            text(match &self.project_path {
+                Some(p) => format!("Saved as {}", p.display()),
+                None => "Not saved yet".to_string(),
+            })
+            .size(12)
+            .color(if self.project_path.is_some() { DIM } else { MUTE }),
+        ]
+        .spacing(4);
+        let mut formats = row![].spacing(4);
+        for f in crate::audio::ExportFormat::ALL {
+            formats = formats.push(tbo(f.to_string(), Message::ExportFormat(f), self.export_format == f, PLAY));
+        }
+        let render = button(
+            row![text("↑").size(30), column![text("Render Song").size(18), text(format!("to {}", self.export_format)).size(12).color(with_alpha(ON_ACCENT, 0.75))]]
+                .spacing(12)
+                .align_y(Alignment::Center),
+        )
+        .padding([12, 26])
+        .style(btn(true, PLAY))
+        .on_press(Message::ExportAudio);
+        let others = row![
+            super::big_btn("♫", "Export MIDI", Message::ExportMidi, false, ACCENT),
+            super::big_btn("▣", "Save", Message::SaveProject, false, ACCENT),
+            super::big_btn("▣", "Save As...", Message::SaveProjectAs, false, ACCENT),
+        ]
+        .spacing(6);
+        column![
+            info,
+            column![text("FORMAT").size(10).color(DIM), formats].spacing(4),
+            row![render, others].spacing(16).align_y(Alignment::Center),
+            text("The render includes every track, its instrument, effects and the master chain, from the start to the end of the last clip (plus the effect tails).")
+                .size(12)
+                .color(DIM),
+        ]
+        .spacing(16)
+        .padding(16)
+        .into()
+    }
+
+    // ------------------------------------------------------------------ samples explorer
+
+    pub fn samples_view(&self) -> El<'_> {
+        use crate::samples::Category;
+        let st = &self.samples;
+        // sources
+        let source_btn = |label: String, src: SampleSource| -> El {
+            let on = st.source == src;
+            button(text(label).size(12)).padding([5, 8]).width(Fill).style(menu_item(on)).on_press(Message::SamplesSource(src)).into()
+        };
+        let mut sources = column![
+            text("SOURCES").size(10).color(DIM),
+            source_btn(format!("★  Favorites ({})", self.user.sample_favorites.len()), SampleSource::Favorites),
+            source_btn("◆  Factory Library".into(), SampleSource::Factory),
+        ]
+        .spacing(2);
+        for dir in &self.user.sample_folders {
+            let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dir.display().to_string());
+            sources = sources.push(
+                row![
+                    tip(source_btn(format!("▸  {name}"), SampleSource::Folder(dir.clone())), dir.display().to_string()),
+                    tip(button(text("✕").size(11)).padding([4, 6]).style(flat).on_press(Message::SamplesRemoveFolder(dir.clone())), "Remove this folder from the list"),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        sources = sources.push(Space::new().height(6));
+        sources = sources.push(tip(tb("＋ Add Folder...", Message::SamplesAddFolder).width(Fill), "Add a folder of samples (it is scanned with all its sub-folders)"));
+        if st.source == SampleSource::Factory {
+            sources = sources.push(tip(
+                tb(if st.generating { "Rendering..." } else { "↻ Re-render Library" }, Message::SamplesRegenerate).width(Fill),
+                "Renders the factory one-shots and loops again from the built-in instruments",
+            ));
+        }
+        let sources = container(scrollable(sources.padding([0, 4]))).width(200).height(Fill);
+
+        // filters
+        let search = st.search.to_lowercase();
+        let shown: Vec<&crate::samples::SampleEntry> = st
+            .entries
+            .iter()
+            .filter(|e| st.category.is_none_or(|c| e.category == c))
+            .filter(|e| search.is_empty() || e.name.to_lowercase().contains(&search) || e.folder.to_lowercase().contains(&search))
+            .collect();
+        let chip = |label: String, c: Option<Category>| -> El {
+            button(text(label).size(11)).padding([3, 8]).style(tab(st.category == c)).on_press(Message::SamplesCategory(c)).into()
+        };
+        let mut chips = row![chip("All".into(), None)].spacing(3);
+        for c in Category::ALL {
+            let n = st.entries.iter().filter(|e| e.category == c).count();
+            if n > 0 {
+                chips = chips.push(chip(format!("{} {}", c.label(), n), Some(c)));
+            }
+        }
+        let top = row![
+            text_input("Search samples...", &st.search).on_input(Message::SamplesSearch).size(13).padding([5, 8]).width(240).style(input),
+            tip(
+                tbo(if st.auto_preview { "▶ Auto-preview: On" } else { "▷ Auto-preview: Off" }, Message::SamplesAutoPreview(!st.auto_preview), st.auto_preview, PLAY),
+                "Play each sample as soon as you click it (click again to replay)"
+            ),
+            tb("■ Stop", Message::StopPreview),
+            space::horizontal(),
+            text(if st.generating {
+                "Rendering factory samples...".to_string()
+            } else if st.scanning {
+                "Scanning...".to_string()
+            } else {
+                format!("{} of {} samples", shown.len(), st.entries.len())
+            })
+            .size(11)
+            .color(DIM),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        // list
+        let mut list = column![].spacing(1);
+        const MAX_ROWS: usize = 600;
+        for e in shown.iter().take(MAX_ROWS) {
+            let sel = st.selected.as_ref() == Some(&e.path);
+            let fav = self.user.sample_favorites.contains(&e.path);
+            let main = button(
+                row![
+                    text(e.category.icon()).size(13).width(24),
+                    text(e.name.clone()).size(13).width(Length::FillPortion(4)),
+                    text(e.category.label()).size(11).color(ACCENT2).width(Length::FillPortion(1)),
+                    text(e.folder.clone()).size(11).color(DIM).width(Length::FillPortion(2)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .width(Fill)
+            .style(menu_item(sel))
+            .on_press(Message::SamplesClick(e.path.clone()));
+            let star = tip(
+                button(text(if fav { "★" } else { "☆" }).size(14).color(if fav { MUTE } else { DIM }))
+                    .padding([2, 6])
+                    .style(flat)
+                    .on_press(Message::SamplesFavorite(e.path.clone())),
+                if fav { "Remove from favorites" } else { "Add to favorites" },
+            );
+            list = list.push(
+                row![
+                    main,
+                    star,
+                    tip(tb("Add ▸", Message::BrowserAdd(e.path.clone())), "Insert at the cursor on the selected audio track"),
+                    tip(tb("＋ Track", Message::SamplesNewTrack(e.path.clone())), "Insert at the cursor on a new audio track"),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
+        }
+        if shown.len() > MAX_ROWS {
+            list = list.push(text(format!("... {} more — refine the search", shown.len() - MAX_ROWS)).size(11).color(DIM));
+        }
+        if shown.is_empty() && !st.scanning {
+            let msg = match &st.source {
+                SampleSource::Favorites if st.entries.is_empty() => "No favorites yet: click ☆ on any sample to star it.",
+                SampleSource::Folder(_) if st.entries.is_empty() => "No audio files in this folder.",
+                _ => "Nothing matches this search / category.",
+            };
+            list = list.push(text(msg).size(12).color(DIM));
+        }
+        let right = column![
+            top,
+            scrollable(chips).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))),
+            scrollable(list).height(Fill),
+        ]
+        .spacing(6)
+        .width(Fill);
+        row![sources, container(Space::new().width(1).height(Fill)).style(colored(BORDER)), right].spacing(8).padding(8).into()
     }
 
     // ------------------------------------------------------------------ plug-in browser

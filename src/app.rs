@@ -85,24 +85,89 @@ impl std::fmt::Display for Snap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dock {
     Explorer,
+    Samples,
     Mixer,
     Plugins,
     AudioEditor,
     PianoRoll,
     ChannelRack,
+    Export,
+}
+
+/// Pinnacle Studio-style workflow steps shown in the workflow bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workflow {
+    Import,
+    Compose,
+    Edit,
+    Mix,
+    Export,
+}
+
+impl Workflow {
+    pub const ALL: [Workflow; 5] = [Workflow::Import, Workflow::Compose, Workflow::Edit, Workflow::Mix, Workflow::Export];
+    pub fn label(self) -> &'static str {
+        match self {
+            Workflow::Import => "Import",
+            Workflow::Compose => "Compose",
+            Workflow::Edit => "Edit",
+            Workflow::Mix => "Mix",
+            Workflow::Export => "Export",
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Workflow::Import => "↓",
+            Workflow::Compose => "♫",
+            Workflow::Edit => "✄",
+            Workflow::Mix => "≡",
+            Workflow::Export => "↑",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            Workflow::Import => "Step 1 — bring in sounds: browse samples, import audio / MIDI or record",
+            Workflow::Compose => "Step 2 — write music: instruments, piano roll and step sequencer",
+            Workflow::Edit => "Step 3 — arrange and edit clips on the timeline",
+            Workflow::Mix => "Step 4 — balance levels, pan and add effects",
+            Workflow::Export => "Step 5 — save and render your song",
+        }
+    }
+    /// The docked window each step opens.
+    pub fn dock(self) -> Dock {
+        match self {
+            Workflow::Import => Dock::Samples,
+            Workflow::Compose => Dock::PianoRoll,
+            Workflow::Edit => Dock::AudioEditor,
+            Workflow::Mix => Dock::Mixer,
+            Workflow::Export => Dock::Export,
+        }
+    }
+    pub fn of(dock: Dock) -> Option<Workflow> {
+        Some(match dock {
+            Dock::Explorer | Dock::Samples => Workflow::Import,
+            Dock::PianoRoll | Dock::ChannelRack | Dock::Plugins => Workflow::Compose,
+            Dock::AudioEditor => Workflow::Edit,
+            Dock::Mixer => Workflow::Mix,
+            Dock::Export => Workflow::Export,
+        })
+    }
 }
 
 impl Dock {
     /// Tabs of the window docking area (Acid Pro naming).
-    pub const ALL: [Dock; 6] = [Dock::Explorer, Dock::Mixer, Dock::Plugins, Dock::AudioEditor, Dock::PianoRoll, Dock::ChannelRack];
+    pub const ALL: [Dock; 8] =
+        [Dock::Explorer, Dock::Samples, Dock::Mixer, Dock::Plugins, Dock::AudioEditor, Dock::PianoRoll, Dock::ChannelRack, Dock::Export];
     pub fn label(self) -> &'static str {
         match self {
             Dock::Explorer => "Explorer",
+            Dock::Samples => "Samples",
             Dock::Mixer => "Mixing Console",
             Dock::Plugins => "Plug-In Manager",
             Dock::AudioEditor => "Clip Editor",
             Dock::PianoRoll => "Piano Roll",
             Dock::ChannelRack => "Channel Rack",
+            Dock::Export => "Export",
         }
     }
 }
@@ -313,6 +378,21 @@ pub enum Message {
     BrowserPreview(PathBuf),
     BrowserAdd(PathBuf),
     StopPreview,
+    // samples explorer
+    Workflow(Workflow),
+    ToggleWorkflowBar,
+    SamplesSource(SampleSource),
+    SamplesScanned(SampleSource, Vec<crate::samples::SampleEntry>),
+    SamplesSearch(String),
+    SamplesCategory(Option<crate::samples::Category>),
+    SamplesClick(PathBuf),
+    SamplesFavorite(PathBuf),
+    SamplesAutoPreview(bool),
+    SamplesAddFolder,
+    SamplesRemoveFolder(PathBuf),
+    SamplesNewTrack(PathBuf),
+    SamplesRegenerate,
+    SamplesGenerated(Result<usize, String>),
     RescanPlugins,
     ScanFinished(Vec<PluginInfo>, Vec<String>),
     PluginFilter(String),
@@ -397,6 +477,42 @@ pub struct UndoState {
     pub sources: HashMap<Id, Arc<AudioSource>>,
 }
 
+/// Where the Samples explorer is looking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SampleSource {
+    Factory,
+    Favorites,
+    Folder(PathBuf),
+}
+
+pub struct SamplesState {
+    pub source: SampleSource,
+    pub entries: Vec<crate::samples::SampleEntry>,
+    pub search: String,
+    pub category: Option<crate::samples::Category>,
+    pub scanning: bool,
+    pub generating: bool,
+    pub auto_preview: bool,
+    pub selected: Option<PathBuf>,
+    pub loaded: bool,
+}
+
+impl Default for SamplesState {
+    fn default() -> Self {
+        Self {
+            source: SampleSource::Factory,
+            entries: vec![],
+            search: String::new(),
+            category: None,
+            scanning: false,
+            generating: false,
+            auto_preview: true,
+            selected: None,
+            loaded: false,
+        }
+    }
+}
+
 pub struct BrowserState {
     pub dir: PathBuf,
     pub entries: Vec<(String, PathBuf, bool)>,
@@ -463,6 +579,7 @@ pub struct App {
     pub menu: Option<Menu>,
     pub bpm_text: String,
     pub browser: BrowserState,
+    pub samples: SamplesState,
     pub settings: Option<Settings>,
     pub about: bool,
     pub keymap: crate::shortcuts::Keymap,

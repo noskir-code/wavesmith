@@ -73,6 +73,7 @@ impl App {
             menu: None,
             bpm_text: "120.00".into(),
             browser: BrowserState { dir: home.clone(), entries: vec![] },
+            samples: SamplesState::default(),
             settings: None,
             about: false,
             keymap: crate::shortcuts::Keymap::load(),
@@ -97,7 +98,16 @@ impl App {
             channel_tab: Default::default(),
         };
         app.refresh_browser();
-        app.load_demo_project();
+        // a double-clicked .wsp opens that project instead of the demo
+        match crate::branding::project_from_args() {
+            Some(path) => {
+                if let Err(e) = app.open_project(&path) {
+                    app.status = e;
+                    app.load_demo_project();
+                }
+            }
+            None => app.load_demo_project(),
+        }
         app
     }
 

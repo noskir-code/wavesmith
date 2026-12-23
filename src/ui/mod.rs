@@ -46,13 +46,22 @@ pub fn brand_rule<'a>() -> El<'a> {
     container(Space::new().width(Fill).height(2)).style(gradient_rule).width(Fill).into()
 }
 
+/// Large Pinnacle Studio-style button: an icon over a label.
+pub fn big_btn<'a>(icon: &'static str, label: &'static str, msg: Message, on: bool, accent: Color) -> button::Button<'a, Message> {
+    button(column![text(icon).size(20), text(label).size(12)].spacing(2).align_x(Alignment::Center))
+        .padding([6, 12])
+        .width(Length::Shrink)
+        .style(btn(on, accent))
+        .on_press(msg)
+}
+
 /// Small text button.
 pub fn tb<'a>(label: impl Into<String>, msg: Message) -> button::Button<'a, Message> {
-    button(text(label.into()).size(12)).padding([3, 8]).style(btn(false, ACCENT)).on_press(msg)
+    button(text(label.into()).size(13)).padding([5, 11]).style(btn(false, ACCENT)).on_press(msg)
 }
 
 pub fn tbo<'a>(label: impl Into<String>, msg: Message, on: bool, accent: Color) -> button::Button<'a, Message> {
-    button(text(label.into()).size(12)).padding([3, 8]).style(btn(on, accent)).on_press(msg)
+    button(text(label.into()).size(13)).padding([5, 11]).style(btn(on, accent)).on_press(msg)
 }
 
 pub fn tip<'a>(content: impl Into<El<'a>>, tip_text: impl Into<String>) -> El<'a> {
@@ -73,7 +82,11 @@ impl App {
     }
 
     fn main_view(&self) -> El<'_> {
-        let mut main = column![self.menubar(), brand_rule(), self.toolbar(), self.arrangement(), self.transport_bar()];
+        let mut main = column![self.menubar(), brand_rule()];
+        if self.user.workflow_bar {
+            main = main.push(self.workflow_bar());
+        }
+        let mut main = main.push(self.toolbar()).push(self.arrangement()).push(self.transport_bar());
         if self.dock_visible {
             main = main.push(self.dock_view());
         } else {
@@ -203,13 +216,18 @@ impl App {
                 Some(("Discord Rich Presence On/Off", String::new(), Message::ToggleDiscord)),
                 None,
                 it("Show/Hide Docked Windows", Cmd::ToggleDock),
+                Some((
+                    if self.user.workflow_bar { "Hide Workflow Bar (Easy Mode)" } else { "Show Workflow Bar (Easy Mode)" },
+                    String::new(),
+                    Message::ToggleWorkflowBar,
+                )),
             ],
             Menu::Help => vec![it("About Wavesmith", Cmd::About)],
         };
         let col = items.into_iter().fold(column![].spacing(1), |c, it| match it {
             Some((label, sc, msg)) => c.push(
-                button(row![text(label).size(13), space::horizontal(), text(sc).size(11).color(DIM)].spacing(20).width(280))
-                    .padding([4, 10])
+                button(row![text(label).size(14), space::horizontal(), text(sc).size(12).color(DIM)].spacing(20).width(300))
+                    .padding([6, 12])
                     .style(flat)
                     .width(Fill)
                     .on_press(msg),
@@ -225,39 +243,110 @@ impl App {
                 Menu::Options => 236.0,
                 Menu::Help => 310.0,
             };
-        let menu = container(col).padding(4).style(menu_box).width(300);
+        let menu = container(col).padding(4).style(menu_box).width(330);
         let backdrop = mouse_area(container(Space::new().width(Fill).height(Fill)).width(Fill).height(Fill)).on_press(Message::Menu(None));
         stack![backdrop, container(menu).padding(Padding { top: 28.0, left: x, right: 0.0, bottom: 0.0 })].into()
+    }
+
+    // ------------------------------------------------------------------ workflow (easy mode)
+
+    /// Pinnacle Studio-style step tabs (Import → Compose → Edit → Mix → Export)
+    /// with big, labelled quick actions for the current step.
+    fn workflow_bar(&self) -> El<'_> {
+        let current = Workflow::of(self.dock);
+        let mut steps = row![].spacing(4).align_y(Alignment::Center);
+        for (i, w) in Workflow::ALL.iter().enumerate() {
+            let on = current == Some(*w) && self.dock_visible;
+            steps = steps.push(tip(
+                button(row![text(w.icon()).size(18), text(format!("{}. {}", i + 1, w.label())).size(15)].spacing(8).align_y(Alignment::Center))
+                    .padding([8, 16])
+                    .style(tab(on))
+                    .on_press(Message::Workflow(*w)),
+                w.hint(),
+            ));
+        }
+        let actions: Vec<El> = match current.filter(|_| self.dock_visible) {
+            Some(Workflow::Import) => vec![
+                tip(big_btn("↓", "Import Audio", Message::ImportAudio, false, ACCENT), self.sc_tip("Import audio files", Cmd::ImportAudio)),
+                tip(big_btn("♫", "Import MIDI", Message::ImportMidi, false, ACCENT), self.sc_tip("Import a MIDI file", Cmd::ImportMidi)),
+                tip(big_btn("●", "Record", Message::Record, self.recording.is_some(), REC), "Record armed tracks (arm a track with ● first)"),
+                tip(big_btn("▤", "Open Project", Message::OpenProject, false, ACCENT), self.sc_tip("Open a project", Cmd::OpenProject)),
+            ],
+            Some(Workflow::Compose) => vec![
+                tip(big_btn("＋", "New Instrument", Message::AddTrack(TrackKind::Instrument), false, ACCENT), "Add an instrument (MIDI) track"),
+                tip(big_btn("♪", "Piano Roll", Message::Dock(Dock::PianoRoll), self.dock == Dock::PianoRoll, ACCENT2), self.sc_tip("Piano roll", Cmd::PianoRoll)),
+                tip(big_btn("▦", "Step Sequencer", Message::Dock(Dock::ChannelRack), self.dock == Dock::ChannelRack, ACCENT2), self.sc_tip("Channel rack", Cmd::ChannelRack)),
+                tip(big_btn("◈", "Instruments", Message::Dock(Dock::Plugins), self.dock == Dock::Plugins, ACCENT2), "Browse instruments and effects"),
+                tip(big_btn("♫", "Typing Keys", Message::ToggleTypingKeyboard, self.typing_keyboard, ACCENT), "Play notes with the computer keyboard"),
+            ],
+            Some(Workflow::Edit) => vec![
+                tip(big_btn("✄", "Split", Message::SplitAtPlayhead, false, ACCENT), self.sc_tip("Split the selected clip at the cursor", Cmd::Split)),
+                tip(big_btn("❐", "Duplicate", Message::Duplicate, false, ACCENT), self.sc_tip("Duplicate the selected clip", Cmd::Duplicate)),
+                tip(big_btn("✕", "Delete", Message::DeleteSelection, false, ACCENT), self.sc_tip("Delete the selected clip", Cmd::Delete)),
+                tip(big_btn("↶", "Undo", Message::Undo, false, ACCENT), self.sc_tip("Undo", Cmd::Undo)),
+                tip(big_btn("↷", "Redo", Message::Redo, false, ACCENT), self.sc_tip("Redo", Cmd::Redo)),
+            ],
+            Some(Workflow::Mix) => vec![
+                tip(big_btn("◈", "Master FX", Message::OpenFxChain(None, None), false, ACCENT2), "Effects on the whole song (master bus)"),
+                tip(big_btn("＋", "Audio Track", Message::AddTrack(TrackKind::Audio), false, ACCENT), self.sc_tip("Add an audio track", Cmd::AddAudioTrack)),
+                tip(big_btn("♩", "Metronome", Message::ToggleMetronome, self.project.metronome, ACCENT), self.sc_tip("Metronome", Cmd::Metronome)),
+                tip(big_btn("⊘", "Panic", Message::Panic, false, ACCENT), self.sc_tip("Silence every hanging note", Cmd::Panic)),
+            ],
+            Some(Workflow::Export) => vec![
+                tip(big_btn("▣", "Save", Message::SaveProject, false, ACCENT), self.sc_tip("Save the project", Cmd::Save)),
+                tip(big_btn("↑", "Render Song", Message::ExportAudio, false, PLAY), self.sc_tip("Render the song to an audio file", Cmd::ExportAudio)),
+                tip(big_btn("♫", "Export MIDI", Message::ExportMidi, false, ACCENT), "Export the MIDI clips to a .mid file"),
+            ],
+            None => vec![],
+        };
+        let actions = actions.into_iter().fold(row![].spacing(4).align_y(Alignment::Center), |r, a| r.push(a));
+        container(
+            row![
+                steps,
+                space::horizontal(),
+                actions,
+                tip(
+                    button(text("✕").size(12)).padding([4, 6]).style(flat).on_press(Message::ToggleWorkflowBar),
+                    "Hide the workflow bar (Options ▸ Workflow Bar shows it again)"
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 8])
+        .style(panel)
+        .width(Fill)
+        .into()
     }
 
     // ------------------------------------------------------------------ toolbar
 
     fn toolbar(&self) -> El<'_> {
         let tool_btn = |label: &'static str, t: Tool, tipt: &'static str| -> El {
-            tip(button(text(label).size(13)).padding([2, 8]).style(style::tool(self.tool == t)).on_press(Message::SetTool(t)), tipt)
+            tip(button(text(label).size(14)).padding([5, 12]).style(style::tool(self.tool == t)).on_press(Message::SetTool(t)), tipt)
         };
         let files = row![
             tip(tb("New", Message::NewProject), self.sc_tip("New project", Cmd::NewProject)),
             tip(tb("Open", Message::OpenProject), self.sc_tip("Open project", Cmd::OpenProject)),
             tip(tb("Save", Message::SaveProject), self.sc_tip("Save project", Cmd::Save)),
-            tip(tb("Import", Message::ImportAudio), self.sc_tip("Import audio files", Cmd::ImportAudio)),
-            tip(tb("Render", Message::ExportAudio), self.sc_tip("Render the song to WAV/FLAC", Cmd::ExportAudio)),
-            pick_list(&crate::audio::ExportFormat::ALL[..], Some(self.export_format), Message::ExportFormat).text_size(11).padding([3, 4]),
+            tip(tb("↓ Import", Message::ImportAudio), self.sc_tip("Import audio files", Cmd::ImportAudio)),
+            tip(tb("↑ Render", Message::ExportAudio), self.sc_tip("Render the song to WAV/FLAC", Cmd::ExportAudio)),
+            pick_list(&crate::audio::ExportFormat::ALL[..], Some(self.export_format), Message::ExportFormat).text_size(12).padding([5, 6]),
         ]
         .spacing(3)
         .align_y(Alignment::Center);
-        let edit = row![tip(tb("Undo", Message::Undo), self.sc_tip("Undo", Cmd::Undo)), tip(tb("Redo", Message::Redo), self.sc_tip("Redo", Cmd::Redo))].spacing(3);
+        let edit = row![tip(tb("↶ Undo", Message::Undo), self.sc_tip("Undo", Cmd::Undo)), tip(tb("↷ Redo", Message::Redo), self.sc_tip("Redo", Cmd::Redo))].spacing(3);
         let tools = row![
             tool_btn("✎ Draw", Tool::Draw, "Draw tool (1): click lanes to create MIDI clips"),
             tool_btn("⬚ Select", Tool::Select, "Selection tool (2)"),
-            tool_btn("Erase", Tool::Erase, "Erase tool (3)"),
-            tool_btn("Split", Tool::Split, "Split tool (4)"),
+            tool_btn("⌫ Erase", Tool::Erase, "Erase tool (3)"),
+            tool_btn("✄ Split", Tool::Split, "Split tool (4)"),
         ]
         .spacing(2);
         let windows = row![
-            tip(tb("Master FX", Message::OpenFxChain(None, None)), "Open the master bus plug-in chain window"),
-            tip(tbo("Keys", Message::ToggleTypingKeyboard, self.typing_keyboard, ACCENT), "Typing keyboard to piano (Z..M, Q..P)"),
-            tip(tb("Settings", Message::OpenSettings), "Audio and MIDI settings"),
+            tip(tb("◈ Master FX", Message::OpenFxChain(None, None)), "Open the master bus plug-in chain window"),
+            tip(tbo("♫ Keys", Message::ToggleTypingKeyboard, self.typing_keyboard, ACCENT), "Typing keyboard to piano (Z..M, Q..P)"),
+            tip(tb("⚙ Settings", Message::OpenSettings), "Audio and MIDI settings"),
         ]
         .spacing(3);
         container(
@@ -339,7 +428,7 @@ impl App {
         let id = t.id;
         let color = rgb(t.color);
         let mini = |label: &'static str, on: bool, c: Color, msg: Message, tipt: &'static str| -> El {
-            tip(button(text(label).size(10)).padding([1, 5]).style(btn(on, c)).on_press(msg), tipt)
+            tip(button(text(label).size(11)).padding([2, 7]).style(btn(on, c)).on_press(msg), tipt)
         };
         let m = self.meters.get(&t.id).copied().unwrap_or((0.0, 0.0));
         let badge = mouse_area(
@@ -378,22 +467,22 @@ impl App {
             .style(menu_box)
             .into();
             top = top.push(tooltip(
-                button(text(label).size(10)).padding([1, 5]).style(btn(t.instrument.is_some(), ACCENT)).on_press(Message::OpenInstrument(id)),
+                button(text(label).size(11)).padding([2, 7]).style(btn(t.instrument.is_some(), ACCENT)).on_press(Message::OpenInstrument(id)),
                 tip_text,
                 tooltip::Position::Bottom,
             ));
         }
         top = top
             .push(tip(
-                button(text(if fx_count > 0 { format!("FX {fx_count}") } else { "FX".into() }).size(10))
-                    .padding([1, 5])
+                button(text(if fx_count > 0 { format!("FX {fx_count}") } else { "FX".into() }).size(11))
+                    .padding([2, 7])
                     .style(btn(fx_count > 0, ACCENT2))
                     .on_press(Message::OpenFxChain(Some(id), None)),
                 "Open the track's plug-in chain window",
             ))
-            .push(button(text("▲").size(8)).padding([1, 3]).style(flat).on_press(Message::TrackMove(id, -1)))
-            .push(button(text("▼").size(8)).padding([1, 3]).style(flat).on_press(Message::TrackMove(id, 1)))
-            .push(tip(button(text("✕").size(10)).padding([1, 4]).style(flat).on_press(Message::RemoveTrack(id)), "Delete track"));
+            .push(button(text("▲").size(10)).padding([2, 4]).style(flat).on_press(Message::TrackMove(id, -1)))
+            .push(button(text("▼").size(10)).padding([2, 4]).style(flat).on_press(Message::TrackMove(id, 1)))
+            .push(tip(button(text("✕").size(12)).padding([2, 5]).style(flat).on_press(Message::RemoveTrack(id)), "Delete track"));
         let vol = row![
             mini("M", t.mute, MUTE, Message::TrackMute(id), "Mute"),
             mini("S", t.solo, SOLO, Message::TrackSolo(id), "Solo"),
@@ -433,7 +522,7 @@ impl App {
     fn transport_bar(&self) -> El<'_> {
         let playing = self.engine.as_ref().is_some_and(|e| e.playing());
         let tr = |label: &'static str, msg: Message, on: bool, c: Color, tipt: &'static str| -> El {
-            tip(button(text(label).size(14)).padding([2, 9]).style(btn(on, c)).on_press(msg), tipt)
+            tip(button(text(label).size(17)).padding([5, 11]).style(btn(on, c)).on_press(msg), tipt)
         };
         let transport = row![
             tr("●", Message::Record, self.recording.is_some(), REC, "Record (R): records armed tracks"),
@@ -445,7 +534,7 @@ impl App {
             tr("▶|", Message::ToEnd, false, ACCENT, "Go to end (End)"),
             tr("♩", Message::ToggleMetronome, self.project.metronome, ACCENT, "Metronome (M)"),
         ]
-        .spacing(3);
+        .spacing(4);
         let mono = Font::MONOSPACE;
         const SIGS: [u32; 7] = [2, 3, 4, 5, 6, 7, 9];
         let tempo = container(
@@ -498,7 +587,7 @@ impl App {
     fn dock_tabs(&self) -> El<'_> {
         let tabs = Dock::ALL.iter().fold(row![].spacing(2), |r, d| {
             let on = self.dock == *d && self.dock_visible;
-            r.push(button(text(d.label()).size(12)).padding([4, 12]).style(tab(on)).on_press(Message::Dock(*d)))
+            r.push(button(text(d.label()).size(13)).padding([6, 14]).style(tab(on)).on_press(Message::Dock(*d)))
         });
         container(
             row![
@@ -521,6 +610,8 @@ impl App {
             Dock::PianoRoll => self.piano_roll_view(),
             Dock::AudioEditor => self.audio_editor_view(),
             Dock::Explorer => self.explorer_view(),
+            Dock::Samples => self.samples_view(),
+            Dock::Export => self.export_view(),
             Dock::Plugins => self.plugin_browser_view(),
         };
         column![self.dock_tabs(), container(content).height(DOCK_H).width(Fill).style(panel)].into()

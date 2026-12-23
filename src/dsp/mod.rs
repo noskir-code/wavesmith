@@ -2,6 +2,7 @@
 
 pub mod acoustic;
 pub mod drums;
+pub mod percussion;
 pub mod fx;
 pub mod instruments;
 pub mod poly;
@@ -67,6 +68,9 @@ pub const BUILTINS: &[BuiltinInfo] = &[
     BuiltinInfo { id: "woodwinds", name: "Woodwind Section", instrument: true, category: "Woodwinds" },
     BuiltinInfo { id: "xylophone", name: "Xylophone", instrument: true, category: "Mallets" },
     BuiltinInfo { id: "drums", name: "Drum Machine", instrument: true, category: "Drums" },
+    BuiltinInfo { id: "worldperc", name: "World Percussion", instrument: true, category: "Drums" },
+    BuiltinInfo { id: "orchperc", name: "Orchestral Percussion", instrument: true, category: "Drums" },
+    BuiltinInfo { id: "ethnicperc", name: "Ethnic Drums", instrument: true, category: "Drums" },
     BuiltinInfo { id: "sampler", name: "Sampler", instrument: true, category: "Samplers" },
     BuiltinInfo { id: "eq", name: "Parametric EQ", instrument: false, category: "EQ & Filter" },
     BuiltinInfo { id: "comp", name: "Compressor", instrument: false, category: "Dynamics" },
@@ -79,6 +83,10 @@ pub const BUILTINS: &[BuiltinInfo] = &[
     BuiltinInfo { id: "dist", name: "Distortion", instrument: false, category: "Distortion" },
     BuiltinInfo { id: "filter", name: "Filter", instrument: false, category: "EQ & Filter" },
     BuiltinInfo { id: "crusher", name: "Bitcrusher", instrument: false, category: "Distortion" },
+    BuiltinInfo { id: "lofi", name: "Lo-Fi", instrument: false, category: "EQ & Filter" },
+    BuiltinInfo { id: "wah", name: "Wah-Wah", instrument: false, category: "EQ & Filter" },
+    BuiltinInfo { id: "formant", name: "Formant Filter", instrument: false, category: "EQ & Filter" },
+    BuiltinInfo { id: "ladder", name: "Ladder Filter", instrument: false, category: "EQ & Filter" },
     BuiltinInfo { id: "utility", name: "Gain / Pan", instrument: false, category: "Utility" },
 ];
 
@@ -105,7 +113,7 @@ pub fn create_builtin(id: &str) -> Option<Device> {
                 (Box::new(sampler::Sampler::new(p.clone(), slot.clone())), p, Some(slot as _))
             }
             other => {
-                let (proc, p) = instruments::create(other).or_else(|| acoustic::create(other)).or_else(|| fx::create(other))?;
+                let (proc, p) = instruments::create(other).or_else(|| acoustic::create(other)).or_else(|| percussion::create(other)).or_else(|| fx::create(other))?;
                 (proc, p, None)
             }
         };

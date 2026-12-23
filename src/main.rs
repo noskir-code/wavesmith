@@ -22,6 +22,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod about;
+mod samples;
 mod ui;
 mod update;
 

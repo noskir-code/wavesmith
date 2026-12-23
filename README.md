@@ -45,6 +45,20 @@ without it (a simpler pure-Rust stretcher is used instead):
 cargo build --release --no-default-features
 ```
 
+### Packages & releases
+
+* **Linux AppImage**: `cargo build --release && packaging/linux/build-appimage.sh`
+  → `dist/Wavesmith-<version>-x86_64.AppImage` (downloads the pinned `appimagetool`).
+* **macOS app**: `packaging/macos/build-app.sh` (on a Mac) → `Wavesmith.app` zipped, with
+  icon and microphone permission text; ad-hoc signed, not notarized.
+* **GitHub Release**: push a tag such as `v1.72-beta`; `.github/workflows/release.yml` builds
+  Linux (AppImage + tar.gz, on Ubuntu 22.04 for wide glibc compatibility), Windows (zip) and
+  macOS (Apple Silicon) natively and publishes them with SHA-256 checksums. Tags
+  containing `beta`/`alpha` are marked as pre-releases. The version shown in file names comes
+  from `Version` in `assets/about.ini`. Intel Macs no longer get prebuilt releases
+  (Homebrew stopped publishing prebuilt Intel macOS packages in August 2026); they can still
+  build from source.
+
 ## Plug-ins
 
 Wavesmith scans the standard folders of each OS (plus `VST_PATH` / `VST3_PATH`,
@@ -87,9 +101,12 @@ Original designs inspired by the FL Studio and Acid Pro instrument line-ups
 | Bass Guitar | electric bass | finger / pick / slap / fretless, pickup, drive up to fuzz; Rock and Metal presets |
 | Violin / Cello / String Section | orchestral strings | bowed-string model, body modes, delayed vibrato; sustain / staccato / tremolo / pizzicato; 2–6 player ensemble |
 | Trumpet / Trombone / Brass Section | orchestral & jazz brass | dynamics-dependent brightness, lip scoop, bell formants, mutes, trombone slide |
-| Clarinet / Flute / Woodwind Section | orchestral woodwinds | odd-harmonic clarinet, breathy flute with chiff (low notes bloom and fade slowly), flute+oboe+clarinet+bassoon section |
+| Clarinet / Flute / Woodwind Section | orchestral woodwinds | odd-harmonic clarinet, breathy flute with chiff (low notes bloom and fade slowly), flute+oboe+clarinet+bassoon section; the Flute's *Instrument* switch adds **Pan Flute** and **Andean Pan Pipes** (stopped-pipe model: odd partials, pipe-filtered breath, tongued "tu" attack, pitch scoop and pressure-driven pitch) |
 | Xylophone | xylophone / marimba / vibraphone / glockenspiel | modal bars with measured overtone ratios, resonators, vibraphone motor |
 | Drum Machine | FPC / beat boxes | synthesized GM kit for the channel rack |
+| World Percussion | latin & african percussion | congas (open / slap / tumba), bongos, timbales, cowbell, agogo, claves, wood blocks, maracas, shaker, cabasa, tambourine, guiro, triangle (open / muted), vibraslap, djembe (bass / tone / slap), cajón |
+| Orchestral Percussion | orchestral percussion | 4 timpani + timpani roll, concert bass drum, concert snare + roll, clash & suspended cymbals, cymbal swell, tam-tam, Chinese gong, triangle, tambourine, sleigh bells, wood block, castanets, slapstick |
+| Ethnic Drums | taiko, tabla & frame drums | taiko (don / ka / shime), tabla (ge with pitch bend, ke, na, tin, tun), darbuka (doum / tek / ka), frame drum, bodhrán, udu, riq, talking drum |
 | Sampler | sampler / Vita | pitched multi-voice sample playback |
 
 **Physical models.** Violin, cello and the string section use bowed digital-waveguide
@@ -111,11 +128,19 @@ breath: a per-instrument air-noise colour, a tongued puff at the attack and brea
 that trails the release (*Breath*); clarinet, flute and the woodwind section add
 key-pad clicks (*Key Noise*).
 
+**Percussion kits** use modal synthesis: each pad combines measured membrane / shell /
+bar / bell mode ratios, a band of contact, wire or jingle noise, and an excitation
+pattern (strike, shaker gesture of random grains, guiro scrape, rolls, vibraslap
+rattle). Every hit is humanized (pitch, level and mode balance vary slightly), pads
+sit at their own place in the stereo field, and the kit has *Tune*, *Decay*,
+*Hardness*, *Humanize*, *Stereo Width* and *Room* controls. The channel rack shows
+each kit's pads as rows; notes outside a kit wrap onto its pads.
+
 The acoustic instruments are **modeled, not sampled**: no sample library is
 shipped, so they aim for realistic behaviour (attack, decay, dynamics, vibrato,
 body resonance) rather than recording-level realism.
 
-**Presets**: every instrument has a factory bank (287 presets in total — Super Pad
+**Presets**: every instrument has a factory bank (322 presets in total — Super Pad
 alone has 44 across Pads, Strings, Sweeps, Atmospheres, Leads, Stabs & Plucks, Bass,
 Keys, Synthwave, Darkwave and Cyberpunk). Smith Synth, Tri-Osc and FM Operator also have
 *Synthwave*, *Darkwave* and *Cyberpunk* categories (outrun basses, arcade arps, retro brass,
@@ -139,6 +164,18 @@ Tracks with active options show **Inst+** in their header.
 All share one polyphonic engine (voice stealing, sustain pedal, pitch bend,
 mono/legato). Their parameters appear as knobs in the Instrument window.
 
+## Built-in effects
+
+Parametric EQ, Compressor, Limiter, Noise Gate, Reverb, Delay, Chorus, Phaser,
+Distortion, Filter, Bitcrusher and Gain / Pan, plus these filters (with presets):
+
+| Effect | What it does |
+|---|---|
+| Lo-Fi | a true lo-fi chain: low / high cut (24 dB/oct), bit depth with dither, sample-rate reduction, tape saturation, wow & flutter, hiss, vinyl crackle, stereo width — presets: Worn Cassette, Broken Walkman, Dusty Vinyl, Lo-Fi Hip-Hop, Old 78 RPM, 12-bit Sampler, 8-bit Console, AM Radio, Telephone, Laptop Speaker |
+| Wah-Wah | resonant wah with three modes: *Auto* (envelope follower, sensitivity / attack / release), *LFO* and *Pedal* (automate the pedal position) |
+| Formant Filter | vowel filter (A, E, I, O, U) morphing between two vowels by hand or LFO — talk box, "yeah-yeah", robot |
+| Ladder Filter | 4-pole transistor-ladder style filter (LP 24 / LP 12 / BP / HP) with drive, resonance and LFO — acid squelch, slow sweeps |
+
 ## Branding & icons
 
 The logo and colors come from `assets/` (`wavesmith-app-icon.svg`, the
@@ -154,11 +191,46 @@ Taskbar / dock icon:
   taskbar icon; it is only rewritten when the executable path or icons change. Delete those
   files to remove the launcher entry.
 
+### Project file icon
+
+Wavesmith projects (`.wsp`) use their own icon (`assets/wavesmith-file-icon.svg`, rendered
+to `assets/file-icons/`, and `assets/wavesmith-file-icon.ico`), and double-clicking one
+opens it in Wavesmith:
+
+* **Linux** – at startup Wavesmith registers the MIME type `application/x-wavesmith-project`
+  (`~/.local/share/mime/packages/wavesmith.xml`), its icon in the `hicolor` theme and
+  `MimeType=` in its desktop entry. The AppImage ships the same files.
+* **Windows** – `build.rs` embeds the file icon as icon resource 2 of `wavesmith.exe`; at
+  startup Wavesmith writes a per-user association (`HKCU\Software\Classes\.wsp` →
+  `Wavesmith.Project`, no admin rights) with that icon and an *Open* command.
+* **macOS** – the app bundle declares the `app.wavesmith.project` document type with
+  `wavesmith-project.icns` (built by `packaging/macos/build-app.sh`).
+
 ## Interface
 
 The layout follows Acid Pro 8: time display above the track list, marker/beat/time
 rulers, transport bar under the tracks, and a tabbed docking area (Explorer,
-Mixing Console, Plug-In Manager, Clip Editor, Piano Roll, Channel Rack).
+Samples, Mixing Console, Plug-In Manager, Clip Editor, Piano Roll, Channel Rack, Export).
+
+**Workflow bar (easy mode)** — in the style of Pinnacle Studio, big step tabs under the
+menu guide you through a song: **1. Import** (samples, import audio / MIDI, record),
+**2. Compose** (instruments, piano roll, step sequencer), **3. Edit** (split, duplicate,
+delete, undo), **4. Mix** (mixing console, master FX) and **5. Export** (save and
+render with a big *Render Song* button and format choice). Each step opens the right
+docked window and shows large labelled buttons for its common actions. Hide it with
+the ✕ at its right or *Options ▸ Hide Workflow Bar*.
+
+**Samples explorer** (*Samples* tab, Ctrl+B) — a sample library browser:
+*Favorites*, the *Factory Library* and your own sample folders (*+ Add Folder...*,
+scanned with all sub-folders). Search by name or folder, filter by category (Kicks,
+Snares & Claps, Hi-Hats, Cymbals, Toms, Percussion, Loops, Bass, Melodic, Vocals,
+FX — guessed from file and folder names), click to preview (auto-preview can be
+turned off), ☆ to star, *Add ▸* to insert at the cursor on the selected track or
+*+ Track* on a new audio track. Loops with a tempo in their name are stretched
+to the project tempo. The factory library (one-shots of every drum and percussion
+pad, drum / percussion / world loops, and melodic one-shots) is rendered from
+Wavesmith's own instruments the first time you open it, into
+`<config dir>/Samples/Factory` (*Re-render Library* rebuilds it).
 Instruments and effect chains open in **dedicated windows**:
 
 * **Inst** (track header) / instrument button (mixer) → *Instrument* window:

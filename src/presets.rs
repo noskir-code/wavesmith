@@ -41,6 +41,7 @@ pub fn factory(id: &str) -> &'static [Preset] {
         "organ" => ORGAN,
         "pluck" => PLUCK,
         "drums" => DRUMS,
+        "worldperc" | "orchperc" | "ethnicperc" => PERCUSSION,
         "sampler" => SAMPLER,
         "grandpiano" => GRAND_PIANO,
         "uprightpiano" => UPRIGHT_PIANO,
@@ -58,6 +59,10 @@ pub fn factory(id: &str) -> &'static [Preset] {
         "woodwinds" => WOODWIND_SECTION,
         "xylophone" => MALLETS,
         "atmos" => ATMOS,
+        "lofi" => LOFI,
+        "wah" => WAH,
+        "formant" => FORMANT,
+        "ladder" => LADDER,
         _ => &[],
     }
 }
@@ -392,9 +397,14 @@ pub static CLARINET: &[Preset] = bank! {
 
 pub static FLUTE: &[Preset] = bank! {
     "Flute" / "Concert Flute": { "Breath" = 30, "Vibrato Depth" = 40, "Chiff" = 40 },
-    "Flute" / "Breathy Pan Flute": { "Breath" = 70, "Chiff" = 80, "Vibrato Depth" = 20, "Brightness" = 30 },
     "Flute" / "Pure Flute": { "Breath" = 10, "Chiff" = 20, "Vibrato Depth" = 30, "Brightness" = 40 },
     "Flute" / "Baroque Flute": { "Breath" = 40, "Vibrato Depth" = 5, "Chiff" = 50, "Brightness" = 35 },
+    "Pan Pipes" / "Pan Flute": { "Instrument" = 1, "Breath" = 35, "Chiff" = 50, "Brightness" = 40, "Vibrato Depth" = 35, "Vibrato Rate" = 5.4, "Vibrato Delay" = 0.3, "Room" = 35 },
+    "Pan Pipes" / "Breathy Pan Flute": { "Instrument" = 1, "Breath" = 70, "Chiff" = 70, "Brightness" = 30, "Vibrato Depth" = 25, "Room" = 35 },
+    "Pan Pipes" / "Romanian Nai": { "Instrument" = 1, "Breath" = 30, "Chiff" = 45, "Brightness" = 55, "Vibrato Depth" = 60, "Vibrato Rate" = 6.0, "Vibrato Delay" = 0.15, "Room" = 45, "Release" = 0.3 },
+    "Pan Pipes" / "Andean Siku": { "Instrument" = 2, "Breath" = 65, "Chiff" = 75, "Brightness" = 50, "Vibrato Depth" = 15, "Room" = 30 },
+    "Pan Pipes" / "Andes Mountain Air": { "Instrument" = 2, "Breath" = 85, "Chiff" = 60, "Brightness" = 35, "Vibrato Depth" = 25, "Attack" = 0.12, "Room" = 70, "Release" = 0.5 },
+    "Pan Pipes" / "Soft Pan Pad": { "Instrument" = 1, "Breath" = 45, "Chiff" = 15, "Brightness" = 20, "Vibrato Depth" = 20, "Attack" = 0.25, "Release" = 0.8, "Room" = 80 },
 };
 
 pub static WOODWIND_SECTION: &[Preset] = bank! {
@@ -447,6 +457,67 @@ pub static ATMOS: &[Preset] = bank! {
     "Mystery" / "Detective Noir": { "Texture" = 8, "Evolution" = 20, "Speed" = 0.1, "Brightness" = 30, "Space" = 55, "Attack" = 0.5 },
     "Mystery" / "Secret Passage": { "Texture" = 8, "Evolution" = 80, "Shimmer" = 30, "Space" = 85, "Attack" = 2.5 },
     "Mystery" / "Enigma Glass": { "Texture" = 0, "Evolution" = 80, "Detune" = 60, "Speed" = 0.2, "Brightness" = 35, "Space" = 80 },
+};
+
+// ---------------------------------------------------------------------------
+// Percussion kits (shared by World Percussion, Orchestral Percussion, Ethnic Drums)
+// ---------------------------------------------------------------------------
+
+pub static PERCUSSION: &[Preset] = bank! {
+    "Studio" / "Natural": { "Tune" = 0, "Decay" = 100, "Hardness" = 50, "Humanize" = 40, "Stereo Width" = 70, "Room" = 25 },
+    "Studio" / "Dry & Close": { "Tune" = 0, "Decay" = 80, "Hardness" = 55, "Humanize" = 35, "Stereo Width" = 50, "Room" = 0 },
+    "Studio" / "Bright Sticks": { "Tune" = 1, "Decay" = 90, "Hardness" = 85, "Humanize" = 30, "Stereo Width" = 70, "Room" = 20 },
+    "Studio" / "Soft Hands": { "Tune" = -1, "Decay" = 110, "Hardness" = 15, "Humanize" = 50, "Stereo Width" = 70, "Room" = 30 },
+    "Space" / "Live Room": { "Tune" = 0, "Decay" = 110, "Hardness" = 55, "Humanize" = 55, "Stereo Width" = 85, "Room" = 55 },
+    "Space" / "Concert Hall": { "Tune" = 0, "Decay" = 130, "Hardness" = 45, "Humanize" = 45, "Stereo Width" = 100, "Room" = 80 },
+    "Space" / "Cinematic Big": { "Tune" = -3, "Decay" = 150, "Hardness" = 60, "Humanize" = 40, "Stereo Width" = 100, "Room" = 90, "Volume" = -1 },
+    "Tuning" / "Tuned Up": { "Tune" = 4, "Decay" = 85, "Hardness" = 60, "Humanize" = 40, "Room" = 25 },
+    "Tuning" / "Tuned Down": { "Tune" = -4, "Decay" = 120, "Hardness" = 45, "Humanize" = 40, "Room" = 25 },
+    "Tuning" / "Machine Tight": { "Tune" = 0, "Decay" = 70, "Hardness" = 60, "Humanize" = 0, "Stereo Width" = 40, "Room" = 10 },
+};
+
+// ---------------------------------------------------------------------------
+// Effects
+// ---------------------------------------------------------------------------
+
+pub static LOFI: &[Preset] = bank! {
+    "Tape" / "Worn Cassette": { "Low Cut" = 60, "High Cut" = 8000, "Bits" = 16, "Sample Rate" = 48000, "Saturation" = 45, "Wow" = 40, "Flutter" = 30, "Hiss" = 30, "Crackle" = 0, "Width" = 80 },
+    "Tape" / "Broken Walkman": { "Low Cut" = 150, "High Cut" = 5000, "Bits" = 16, "Sample Rate" = 48000, "Saturation" = 60, "Wow" = 90, "Flutter" = 60, "Hiss" = 45, "Crackle" = 0, "Width" = 50 },
+    "Vinyl" / "Dusty Vinyl": { "Low Cut" = 40, "High Cut" = 11000, "Bits" = 16, "Sample Rate" = 48000, "Saturation" = 20, "Wow" = 15, "Flutter" = 5, "Hiss" = 10, "Crackle" = 55, "Width" = 85 },
+    "Vinyl" / "Lo-Fi Hip-Hop": { "Low Cut" = 90, "High Cut" = 6500, "Bits" = 12, "Sample Rate" = 22000, "Saturation" = 35, "Wow" = 30, "Flutter" = 10, "Hiss" = 20, "Crackle" = 45, "Width" = 60 },
+    "Vinyl" / "Old 78 RPM": { "Low Cut" = 300, "High Cut" = 4000, "Bits" = 16, "Sample Rate" = 48000, "Saturation" = 50, "Wow" = 20, "Flutter" = 15, "Hiss" = 50, "Crackle" = 90, "Width" = 0 },
+    "Sampler" / "12-bit Sampler": { "Low Cut" = 20, "High Cut" = 12000, "Bits" = 12, "Sample Rate" = 26000, "Saturation" = 15, "Wow" = 0, "Flutter" = 0, "Hiss" = 0, "Crackle" = 0, "Width" = 100 },
+    "Sampler" / "8-bit Console": { "Low Cut" = 20, "High Cut" = 9000, "Bits" = 8, "Sample Rate" = 11000, "Saturation" = 0, "Wow" = 0, "Flutter" = 0, "Hiss" = 0, "Crackle" = 0, "Width" = 100 },
+    "Speaker" / "AM Radio": { "Low Cut" = 450, "High Cut" = 3500, "Bits" = 16, "Sample Rate" = 48000, "Saturation" = 55, "Wow" = 0, "Flutter" = 5, "Hiss" = 40, "Crackle" = 15, "Width" = 0 },
+    "Speaker" / "Telephone": { "Low Cut" = 320, "High Cut" = 3400, "Bits" = 8, "Sample Rate" = 8000, "Saturation" = 40, "Wow" = 0, "Flutter" = 0, "Hiss" = 15, "Crackle" = 0, "Width" = 0 },
+    "Speaker" / "Laptop Speaker": { "Low Cut" = 700, "High Cut" = 14000, "Bits" = 16, "Sample Rate" = 48000, "Saturation" = 25, "Wow" = 0, "Flutter" = 0, "Hiss" = 0, "Crackle" = 0, "Width" = 40 },
+};
+
+pub static WAH: &[Preset] = bank! {
+    "Auto" / "Funk Auto-Wah": { "Mode" = 0, "Low Freq" = 350, "High Freq" = 2200, "Resonance" = 75, "Sensitivity" = 65, "Attack" = 6, "Release" = 110 },
+    "Auto" / "Bass Envelope Filter": { "Mode" = 0, "Low Freq" = 180, "High Freq" = 1400, "Resonance" = 80, "Sensitivity" = 75, "Attack" = 10, "Release" = 180, "Drive" = 4 },
+    "Auto" / "Quacky Clav": { "Mode" = 0, "Low Freq" = 450, "High Freq" = 3200, "Resonance" = 85, "Sensitivity" = 80, "Attack" = 3, "Release" = 70 },
+    "LFO" / "Slow Sweep Wah": { "Mode" = 1, "Low Freq" = 300, "High Freq" = 2500, "Resonance" = 70, "LFO Rate" = 0.5 },
+    "LFO" / "Eighth-Note Wah": { "Mode" = 1, "Low Freq" = 350, "High Freq" = 2200, "Resonance" = 75, "LFO Rate" = 4.0 },
+    "Pedal" / "Half-Cocked Wah": { "Mode" = 2, "Pedal" = 45, "Low Freq" = 350, "High Freq" = 2200, "Resonance" = 80, "Drive" = 6 },
+    "Pedal" / "Wah Pedal (automate)": { "Mode" = 2, "Pedal" = 0, "Low Freq" = 400, "High Freq" = 2300, "Resonance" = 72 },
+};
+
+pub static FORMANT: &[Preset] = bank! {
+    "Talk" / "Talk Box A-O": { "Vowel A" = 0, "Vowel B" = 3, "LFO Rate" = 0.6, "LFO Depth" = 100, "Resonance" = 75 },
+    "Talk" / "Yeah-Yeah (E-A)": { "Vowel A" = 1, "Vowel B" = 0, "LFO Rate" = 2.0, "LFO Depth" = 100, "Resonance" = 70 },
+    "Talk" / "Robot I-U": { "Vowel A" = 2, "Vowel B" = 4, "LFO Rate" = 4.0, "LFO Depth" = 100, "Resonance" = 85 },
+    "Static" / "Choir Ooh": { "Vowel A" = 4, "Vowel B" = 4, "Resonance" = 65, "Mix" = 80 },
+    "Static" / "Open Aah": { "Vowel A" = 0, "Vowel B" = 0, "Resonance" = 65, "Mix" = 80 },
+};
+
+pub static LADDER: &[Preset] = bank! {
+    "Low Pass" / "Warm Low Pass": { "Mode" = 0, "Cutoff" = 1800, "Resonance" = 20, "Drive" = 6 },
+    "Low Pass" / "Acid Squelch": { "Mode" = 0, "Cutoff" = 600, "Resonance" = 85, "Drive" = 12, "LFO Rate" = 0.25, "LFO Depth" = 60 },
+    "Low Pass" / "Dark Pad Filter": { "Mode" = 0, "Cutoff" = 500, "Resonance" = 35, "Drive" = 3 },
+    "Sweeps" / "Slow Filter Sweep": { "Mode" = 0, "Cutoff" = 800, "Resonance" = 55, "Drive" = 6, "LFO Rate" = 0.08, "LFO Depth" = 90 },
+    "Other" / "Resonant Band Pass": { "Mode" = 2, "Cutoff" = 1200, "Resonance" = 60, "Drive" = 4 },
+    "Other" / "Thin High Pass": { "Mode" = 3, "Cutoff" = 400, "Resonance" = 25, "Drive" = 0 },
 };
 
 // ---------------------------------------------------------------------------

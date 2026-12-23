@@ -944,6 +944,108 @@ impl App {
                     return self.handle(Message::BrowseDir(p));
                 }
             }
+            Message::SamplesSource(src) => {
+                self.samples.source = src.clone();
+                self.samples.scanning = true;
+                self.samples.loaded = true;
+                let needs_factory = src == SampleSource::Factory && !crate::samples::factory_ready();
+                if needs_factory {
+                    self.samples.generating = true;
+                    self.status = "Rendering the factory sample library from the built-in instruments...".into();
+                    let (tx, rx) = iced::futures::channel::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::samples::generate_factory());
+                    });
+                    return Task::perform(async move { rx.await.unwrap_or_else(|_| Err("cancelled".into())) }, Message::SamplesGenerated);
+                }
+                let favs = self.user.sample_favorites.clone();
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                let s2 = src.clone();
+                std::thread::spawn(move || {
+                    let list = match &s2 {
+                        SampleSource::Factory => crate::samples::scan(&crate::samples::factory_dir()),
+                        SampleSource::Favorites => crate::samples::entries_for(&favs),
+                        SampleSource::Folder(p) => crate::samples::scan(p),
+                    };
+                    let _ = tx.send(list);
+                });
+                return Task::perform(async move { rx.await.unwrap_or_default() }, move |l| Message::SamplesScanned(src.clone(), l));
+            }
+            Message::SamplesScanned(src, list) => {
+                if src == self.samples.source {
+                    self.samples.scanning = false;
+                    self.samples.entries = list;
+                }
+            }
+            Message::SamplesGenerated(res) => {
+                self.samples.generating = false;
+                match res {
+                    Ok(n) => self.status = format!("Factory sample library ready: {n} samples"),
+                    Err(e) => {
+                        self.samples.scanning = false;
+                        self.status = format!("Could not render the factory samples: {e}");
+                        return Task::none();
+                    }
+                }
+                if self.samples.source == SampleSource::Factory {
+                    return self.handle(Message::SamplesSource(SampleSource::Factory));
+                }
+                self.samples.scanning = false;
+            }
+            Message::SamplesRegenerate => {
+                if self.samples.generating {
+                    return Task::none();
+                }
+                let _ = std::fs::remove_file(crate::samples::factory_dir().join(".version"));
+                return self.handle(Message::SamplesSource(SampleSource::Factory));
+            }
+            Message::SamplesSearch(s) => self.samples.search = s,
+            Message::SamplesCategory(c) => self.samples.category = c,
+            Message::SamplesAutoPreview(on) => {
+                self.samples.auto_preview = on;
+                if !on {
+                    self.with_graph(|g| g.preview = None);
+                }
+            }
+            Message::SamplesClick(p) => {
+                let again = self.samples.selected.as_ref() == Some(&p);
+                self.samples.selected = Some(p.clone());
+                if self.samples.auto_preview || again {
+                    return self.handle(Message::BrowserPreview(p));
+                }
+            }
+            Message::SamplesFavorite(p) => {
+                let favs = &mut self.user.sample_favorites;
+                if let Some(i) = favs.iter().position(|f| *f == p) {
+                    favs.remove(i);
+                } else {
+                    favs.push(p);
+                }
+                self.user.save();
+                if self.samples.source == SampleSource::Favorites {
+                    self.samples.entries = crate::samples::entries_for(&self.user.sample_favorites);
+                }
+            }
+            Message::SamplesAddFolder => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Add a sample folder").pick_folder() {
+                    if !self.user.sample_folders.contains(&dir) {
+                        self.user.sample_folders.push(dir.clone());
+                        self.user.save();
+                    }
+                    return self.handle(Message::SamplesSource(SampleSource::Folder(dir)));
+                }
+            }
+            Message::SamplesRemoveFolder(dir) => {
+                self.user.sample_folders.retain(|d| *d != dir);
+                self.user.save();
+                if self.samples.source == SampleSource::Folder(dir) {
+                    return self.handle(Message::SamplesSource(SampleSource::Factory));
+                }
+            }
+            Message::SamplesNewTrack(p) => {
+                let beat = self.playhead_beats();
+                self.import_audio_at(&p, None, beat);
+            }
             Message::RescanPlugins => {
                 if self.scanning {
                     return Task::none();
@@ -1046,9 +1148,24 @@ impl App {
                     if d == Dock::PianoRoll {
                         self.focus_piano_roll();
                     }
+                    if d == Dock::Samples && !self.samples.loaded && !self.samples.scanning {
+                        return self.handle(Message::SamplesSource(self.samples.source.clone()));
+                    }
                 }
             }
             Message::ToggleDock => self.dock_visible = !self.dock_visible,
+            Message::Workflow(w) => {
+                let d = w.dock();
+                // stay on a window of the same step (e.g. Channel Rack while composing)
+                let d = if Workflow::of(self.dock) == Some(w) { self.dock } else { d };
+                if !(self.dock == d && self.dock_visible) {
+                    return self.handle(Message::Dock(d));
+                }
+            }
+            Message::ToggleWorkflowBar => {
+                self.user.workflow_bar = !self.user.workflow_bar;
+                self.user.save();
+            }
 
             // ---------------- dedicated windows
             Message::OpenFxChain(track, selected) => return self.open_tool_window(ToolWindow::FxChain { track, selected }),
@@ -1525,6 +1642,7 @@ impl App {
             Cmd::ZoomIn => Message::Zoom(1.25, self.playhead_beats()),
             Cmd::ZoomOut => Message::Zoom(0.8, self.playhead_beats()),
             Cmd::Explorer => Message::Dock(Dock::Explorer),
+            Cmd::Samples => Message::Dock(Dock::Samples),
             Cmd::Mixer => Message::Dock(Dock::Mixer),
             Cmd::PluginManager => Message::Dock(Dock::Plugins),
             Cmd::ClipEditor => Message::Dock(Dock::AudioEditor),
@@ -1540,13 +1658,18 @@ impl App {
 
     /// Rows shown in the channel rack for the selected clip.
     pub fn step_rows(&self) -> Vec<(u8, String)> {
-        let is_drums = self
+        let kit = self
             .sel_clip
             .and_then(|(t, _)| self.project.track(t))
             .and_then(|t| t.instrument.as_ref())
-            .is_some_and(|s| matches!(&s.spec, DeviceSpec::Builtin { id } if id == "drums"));
-        if is_drums {
+            .and_then(|s| match &s.spec {
+                DeviceSpec::Builtin { id } => Some(id.as_str()),
+                _ => None,
+            });
+        if kit == Some("drums") {
             drums::PADS.iter().map(|(n, name)| (*n, name.to_string())).collect()
+        } else if let Some(pads) = kit.and_then(crate::dsp::percussion::pads) {
+            pads.into_iter().map(|(n, name)| (n, name.to_string())).collect()
         } else {
             const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
             (48..=72).rev().map(|n: u8| (n, format!("{}{}", NAMES[(n % 12) as usize], n as i32 / 12 - 1))).collect()

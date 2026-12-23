@@ -130,7 +130,7 @@ impl Room {
     const BASE: [f32; 4] = [1031.0, 1327.0, 1523.0, 1801.0];
 
     /// `size` and `damp` in 0..1; `mix` 0..1.
-    fn process(&mut self, l: f32, r: f32, sr: f32, size: f32, damp: f32, mix: f32) -> (f32, f32) {
+    pub(crate) fn process(&mut self, l: f32, r: f32, sr: f32, size: f32, damp: f32, mix: f32) -> (f32, f32) {
         if mix <= 0.001 {
             return (l, r);
         }
@@ -1312,9 +1312,13 @@ pub const CLARINET_PARAMS: &[P] = &concat::<10, 1, 11>(
     wind_common!(15.0, 45.0, 0.04, 8.0, 25.0),
     [P::lin("Key Noise", 0.0, 100.0, 30.0, "%")],
 );
-pub const FLUTE_PARAMS: &[P] = &concat::<10, 2, 12>(
+pub const FLUTE_PARAMS: &[P] = &concat::<10, 3, 13>(
     wind_common!(35.0, 50.0, 0.05, 40.0, 25.0),
-    [P::lin("Chiff", 0.0, 100.0, 45.0, "%"), P::lin("Key Noise", 0.0, 100.0, 30.0, "%")],
+    [
+        P::lin("Chiff", 0.0, 100.0, 45.0, "%"),
+        P::lin("Key Noise", 0.0, 100.0, 30.0, "%"),
+        P::choice("Instrument", &["Concert Flute", "Pan Flute", "Andean Pan Pipes"], 0),
+    ],
 );
 pub const WOODWIND_SECTION_PARAMS: &[P] = &concat::<10, 5, 15>(
     wind_common!(18.0, 45.0, 0.08, 25.0, 40.0),
@@ -1354,6 +1358,8 @@ pub struct WindParams {
     chiff: f32,
     mix: [f32; 4],
     key_noise: f32,
+    /// flute only: 0 concert flute, 1 pan flute (nai), 2 andean pan pipes (siku)
+    instrument: usize,
 }
 
 #[derive(Default)]
@@ -1381,6 +1387,8 @@ pub struct WindVoice<const K: u8> {
     target: f32,
     vel: f32,
     t: f32,
+    /// pan pipe: slow breath swell and the pressure-driven pitch
+    pan_swell: f32,
 }
 
 #[derive(Default)]
@@ -1445,6 +1453,7 @@ impl<const K: u8> Voice for WindVoice<K> {
             chiff: pv(p, "Chiff", 0.0) / 100.0,
             mix: mix.map(|v| v / 100.0),
             key_noise: pv(p, "Key Noise", 0.0) / 100.0,
+            instrument: if K == 3 { pv(p, "Instrument", 0.0) as usize } else { 0 },
         }
     }
     fn polyphony(p: &WindParams) -> usize {
@@ -1510,7 +1519,19 @@ impl<const K: u8> Voice for WindVoice<K> {
         self.air_bp.set(BiquadKind::BandPass, sr, air_f, air_q, 0.0);
         self.air_lp.set(BiquadKind::LowPass, sr, 9000.0, 0.7, 0.0);
         // key pads closing (woodwinds)
-        self.key_click = if matches!(K, 2 | 3 | 4) { p.key_noise * 0.05 * (0.6 + 0.4 * vel) } else { 0.0 };
+        if K == 3 && p.instrument > 0 {
+            // stopped pipe: the closed bottom makes it ring at the odd partials,
+            // and the breath noise is filtered by the pipe itself (pitched air)
+            let q = if p.instrument == 2 { 6.0 } else { 10.0 };
+            self.formant[1] = biquad(BiquadKind::BandPass, sr, f.min(sr * 0.4), q, 0.0);
+            self.formant[2] = biquad(BiquadKind::BandPass, sr, (3.0 * f).min(sr * 0.4), q * 0.8, 0.0);
+            self.mute[0] = biquad(BiquadKind::HighPass, sr, 2200.0, 0.7, 0.0); // tongued "tu"
+            self.mute[1] = biquad(BiquadKind::LowPass, sr, 7000.0, 0.7, 0.0);
+            self.formant[0] = biquad(BiquadKind::HighPass, sr, 120.0, 0.7, 0.0);
+            self.pan_swell = 0.0;
+        }
+        let pipes = K == 3 && p.instrument > 0;
+        self.key_click = if matches!(K, 2 | 3 | 4) && !pipes { p.key_noise * 0.05 * (0.6 + 0.4 * vel) } else { 0.0 };
         self.key_coef = (-1.0 / (0.004 * sr)).exp();
         self.key_hp.set(BiquadKind::BandPass, sr, 1800.0, 1.5, 0.0);
         // low flute notes bloom and die away slowly; the top register speaks short
@@ -1580,6 +1601,43 @@ impl<const K: u8> Voice for WindVoice<K> {
                 self.lp[0].set(sr, (f * (4.0 + 14.0 * p.bright * (0.4 + 0.6 * b))).min(sr * 0.45), 0.1);
                 let y = self.formant[0].process(self.lp[0].process(y).lp);
                 (y + self.nbp.process(noise) * p.breath * 0.06 * b) * 0.9
+            }
+            3 if p.instrument > 0 => {
+                // pan pipes: a stopped tube blown across its rim
+                let andean = p.instrument == 2;
+                // the breath swells into the note rather than speaking at once
+                let swell_rate = 1.0 / (sr * (0.06 + p.attack * 0.6));
+                self.pan_swell += (1.0 - self.pan_swell) * swell_rate;
+                let press = env * self.vel * (1.0 + self.flutter * 2.0) * (0.75 + 0.25 * self.pan_swell);
+                // players lip into the pitch from below; harder blowing goes sharp
+                let scoop_c = if andean { 55.0 } else { 35.0 };
+                let scoop = cents(-scoop_c * (1.0 - 0.4 * self.vel) * (-self.t / 0.08).exp());
+                let press_c = cents((press - 0.7) * if andean { 22.0 } else { 14.0 });
+                // breath vibrato: the nai's wide, throaty vibrato pulses the air as well
+                let fp = f * pitch[0] * scoop * press_c;
+                let breath_vib = 1.0 + (pitch[0] / (bend * glide).max(1e-6) - 1.0) * 35.0;
+                let a = press * breath_vib.clamp(0.6, 1.4);
+                let dt = |m: f32| (m * fp / sr).min(0.45);
+                let h1 = self.osc[0].next(Wave::Sine, dt(1.0));
+                let h2 = self.osc[1].next(Wave::Sine, dt(2.0));
+                let h3 = self.osc[2].next(Wave::Sine, dt(3.0));
+                let h5 = self.osc[3].next(Wave::Sine, dt(5.0));
+                // pressure brightens: the 3rd and 5th partials grow when blown hard
+                let o = (0.08 + 0.3 * p.bright) * a.powf(1.5) * if andean { 1.5 } else { 1.0 };
+                let tone = h1 + h2 * 0.03 + h3 * o + h5 * o * 0.35 * a;
+                // the tone takes a few cycles to build up from the edge-tone
+                let build = (self.t * f / 6.0).min(1.0);
+                // pipe-filtered breath: hollow, pitched air
+                let air_amt = (0.25 + 0.9 * p.breath) * if andean { 1.8 } else { 1.0 };
+                let pitched = (self.formant[1].process(noise) * 1.6 + self.formant[2].process(noise) * 0.6) * air_amt;
+                // the "tu" of the tongue, plus the edge-tone chiff
+                let tu = (-self.t / 0.018).exp() * (0.3 + 0.7 * self.vel);
+                let hp = self.mute[0].process(noise);
+                let tongue = self.mute[1].process(hp) * tu * (0.15 + 0.5 * p.chiff);
+                let chiff = (-self.t / 0.05).exp() * p.chiff;
+                let edge = self.nbp.process(noise) * chiff * 0.6;
+                let y = (tone * build * 0.55 + pitched * 0.5) * a + (tongue + edge * env) * self.vel;
+                self.formant[0].process(y) * 1.5
             }
             3 if !self.spectral => {
                 // flute: air jet against the embouchure hole

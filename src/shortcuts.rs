@@ -156,6 +156,7 @@ pub enum Cmd {
     ZoomIn,
     ZoomOut,
     Explorer,
+    Samples,
     Mixer,
     PluginManager,
     ClipEditor,
@@ -221,6 +222,7 @@ cmds! {
     ZoomIn, "zoom_in", "Zoom In", "Tools & View", ["=", "+"];
     ZoomOut, "zoom_out", "Zoom Out", "Tools & View", ["-"];
     Explorer, "explorer", "Explorer", "Windows", ["F4"];
+    Samples, "samples", "Samples Explorer", "Windows", ["Ctrl+B"];
     Mixer, "mixer", "Mixing Console", "Windows", ["F9"];
     PluginManager, "plugin_manager", "Plug-In Manager", "Windows", ["F8"];
     ClipEditor, "clip_editor", "Clip Editor", "Windows", ["F3"];

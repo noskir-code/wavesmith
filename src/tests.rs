@@ -641,7 +641,10 @@ fn every_factory_preset_renders() {
             assert!(pk > 0.02, "{name}: too quiet ({pk})");
             assert!(pk < 1.2, "{name}: too loud ({pk})");
             let tail = peak(&l[total - 4800..]).max(peak(&r[total - 4800..]));
-            assert!(tail < 2e-3, "{name}: still sounding 10 s after release ({tail})");
+            // gongs, tam-tams and cymbals ring on by nature (struck, no note-off
+            // damping): they only have to be dying away, not silent
+            let max_tail = if dsp::percussion::pads(b.id).is_some() { pk * 0.25 } else { 2e-3 };
+            assert!(tail < max_tail, "{name}: still sounding 10 s after release ({tail})");
         }
     }
 }
@@ -1043,7 +1046,7 @@ fn probe_atmos_levels() {
 #[test]
 #[ignore]
 fn probe_preset_levels() {
-    for id in ["elgtr"] {
+    for id in ["flute"] {
         for p in crate::presets::factory(id) {
             let mut dev = dsp::create_builtin(id).unwrap();
             crate::presets::apply(dev.control.as_ref(), p.values.iter().copied());
@@ -1058,5 +1061,90 @@ fn probe_preset_levels() {
             let rms = (l.iter().map(|x| x * x).sum::<f32>() / l.len() as f32).sqrt();
             eprintln!("{id:<8} {:<22} rms {rms:.3} peak {:.2}", p.name, peak(&l).max(peak(&r)));
         }
+    }
+}
+
+/// Prints peak / rms / ring time of every percussion pad.
+#[test]
+#[ignore]
+fn probe_perc_pads() {
+    for id in ["worldperc", "orchperc", "ethnicperc"] {
+        for (note, name) in dsp::percussion::pads(id).unwrap() {
+            let mut dev = dsp::create_builtin(id).unwrap();
+            dev.processor.prepare(SR, 512);
+            let total = (SR * 8.0) as usize;
+            let (mut l, mut r) = (vec![0.0f32; total], vec![0.0f32; total]);
+            for (k, (cl, cr)) in l.chunks_mut(512).zip(r.chunks_mut(512)).enumerate() {
+                let ev = if k == 0 { vec![MidiEvent::note_on(0, 0, note, 100)] } else { vec![] };
+                dev.processor.process(&ctx(), &ev, cl, cr);
+            }
+            let pk = peak(&l).max(peak(&r));
+            let n = (SR * 0.25) as usize;
+            let rms = (l[..n].iter().map(|x| x * x).sum::<f32>() / n as f32).sqrt();
+            let ring = l.iter().rposition(|x| x.abs() > 1e-3).unwrap_or(0) as f32 / SR;
+            assert!(l.iter().all(|x| x.is_finite()));
+            eprintln!("{id:<10} {note:>3} {name:<20} peak {pk:.2} rms250 {rms:.3} ring {ring:.2}s");
+        }
+    }
+}
+
+#[test]
+fn sample_categories_from_names() {
+    use crate::samples::{Category as C, classify};
+    for (name, want) in [
+        ("Kicks/kick_01.wav", C::Kick),
+        ("808 BD hard.wav", C::Kick),
+        ("Snares & Claps/clap 3.wav", C::Snare),
+        ("Hi-Hats/closed hat.wav", C::HiHat),
+        ("Drum Loops/funk 98bpm.wav", C::Loop),
+        ("perc/tambourine.wav", C::Percussion),
+        ("Orchestral/Tam-Tam.wav", C::Cymbal),
+        ("Bass/Sub Bass C1.wav", C::Bass),
+        ("Melodic/Piano C4.wav", C::Melodic),
+        ("FX/riser long.wav", C::Fx),
+        ("Vocals/vox chop.wav", C::Vocal),
+        ("random thing.wav", C::Other),
+    ] {
+        assert_eq!(classify(name), want, "{name}");
+    }
+}
+
+#[test]
+fn factory_sample_library_renders() {
+    let dir = tmp("factory-samples");
+    let t = std::time::Instant::now();
+    let n = crate::samples::generate_into(&dir).unwrap();
+    let list = crate::samples::scan(&dir);
+    eprintln!("{n} factory samples in {:.1}s", t.elapsed().as_secs_f32());
+    assert_eq!(list.len(), n);
+    assert!(n > 80, "{n}");
+    for e in &list {
+        let src = audio::load_file(&e.path).unwrap();
+        assert!(src.duration_secs() > 0.05, "{} is empty", e.name);
+        if e.folder.starts_with("Loops") {
+            assert_eq!(e.category, crate::samples::Category::Loop, "{}", e.name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writes triangle hits (soft / normal / hard preset) to $WAVESMITH_DEMO_DIR for analysis.
+#[test]
+#[ignore]
+fn render_triangle() {
+    let dir = PathBuf::from(std::env::var("WAVESMITH_DEMO_DIR").expect("set WAVESMITH_DEMO_DIR"));
+    for (tag, preset, vel) in [("soft", "Natural", 60u8), ("normal", "Natural", 100), ("hard", "Bright Sticks", 127)] {
+        let mut dev = dsp::create_builtin("worldperc").unwrap();
+        if let Some(p) = crate::presets::factory("worldperc").iter().find(|p| p.name == preset) {
+            crate::presets::apply(dev.control.as_ref(), p.values.iter().copied());
+        }
+        dev.processor.prepare(SR, 512);
+        let total = (SR * 4.0) as usize;
+        let (mut l, mut r) = (vec![0.0f32; total], vec![0.0f32; total]);
+        for (k, (cl, cr)) in l.chunks_mut(512).zip(r.chunks_mut(512)).enumerate() {
+            let ev = if k == 0 { vec![MidiEvent::note_on(0, 0, 81, vel)] } else { vec![] };
+            dev.processor.process(&ctx(), &ev, cl, cr);
+        }
+        audio::write_file(&dir.join(format!("triangle_{tag}.wav")), ExportFormat::Wav32F, SR as u32, &l, &r).unwrap();
     }
 }

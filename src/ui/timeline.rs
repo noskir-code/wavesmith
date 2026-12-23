@@ -10,7 +10,7 @@ use super::style::*;
 use crate::app::{App, ClipEdit, Message, Tool};
 use crate::model::{Clip, ClipContent, Id, TrackKind};
 
-pub const TRACK_H: f32 = 72.0;
+pub const TRACK_H: f32 = 80.0;
 pub const RULER_H: f32 = 52.0;
 const EDGE: f32 = 7.0;
 const CLIP_HEADER: f32 = 14.0;
